@@ -25,7 +25,7 @@ export interface RowComment {
 /*
  * 내 댓글 줄의 작은 버튼(고치기·지우기). 줄 위에 올리거나 Tab 으로 닿을 때만 보이고, 호버가 없는
  * 기기에서는 늘 보인다. 숨어 있을 때는 눌리지도 않는다(할 일 카드의 버튼과 같은 규약).
- * -my-1: 이름 줄(16px)보다 큰 버튼이 줄 높이를 키우지 않게 한다.
+ * -my-1: 이름 줄(20px)보다 큰 버튼이 줄 높이를 키우지 않게 한다.
  */
 const ROW_ACTION =
   'text-subtle pointer-events-none -my-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded opacity-0 transition-opacity group-focus-within/comment:pointer-events-auto group-focus-within/comment:opacity-100 group-hover/comment:pointer-events-auto group-hover/comment:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100'
@@ -105,14 +105,15 @@ export function CommentRow({
       data-comment-editing={draft !== null || undefined}
       // outline-none: 이 줄은 Tab 으로 닿는 자리가 아니다. Enter 로 저장한 직후 초점을 받으면 줄 전체에
       // 초점 테가 둘러져 고장처럼 보인다. 안의 버튼은 제 테를 그대로 갖는다.
-      className="group/comment -mx-2 flex gap-2.5 rounded-lg px-2 py-1 outline-none"
+      className="group/comment -mx-2 flex gap-3 rounded-lg px-2 py-1.5 outline-none"
     >
-      <Avatar name={comment.author.name} hue={hueOf(comment.author.id)} size="sm" />
+      {/* 글은 본문 크기(15px)에 본문 색으로 쓴다. 작고 흐린 글씨는 여러 개를 훑어 읽기 어렵다(사용자 제보). */}
+      <Avatar name={comment.author.name} hue={hueOf(comment.author.id)} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1">
-          <p className="text-fg min-w-0 flex-1 text-xs font-medium">
+          <p className="text-fg min-w-0 flex-1 text-sm font-semibold">
             {comment.author.name}
-            <span className="text-subtle ml-1.5 font-normal">
+            <span className="text-subtle ml-2 text-xs font-normal">
               {formatRelative(comment.created_at)}
               {comment.edited_at && ' · 수정됨'}
             </span>
@@ -205,7 +206,7 @@ export function CommentRow({
             </div>
           </div>
         ) : (
-          <p className="text-muted mt-0.5 text-sm break-words whitespace-pre-wrap">
+          <p className="text-fg mt-1 text-[15px] leading-relaxed break-words whitespace-pre-wrap">
             <MentionText body={comment.body} names={names} />
           </p>
         )}

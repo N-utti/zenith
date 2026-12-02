@@ -51,11 +51,11 @@ export function PostComments({ postId }: { postId: string }) {
 
   return (
     <Card className="mt-4 p-6">
-      <h2 className="text-fg text-sm font-semibold">
+      <h2 className="text-fg text-base font-semibold">
         댓글{data && items.length > 0 && <span className="text-subtle ml-1.5">{items.length}</span>}
       </h2>
 
-      <div className="mt-3 space-y-3">
+      <div className="mt-4 space-y-4">
         {isPending && <Spinner />}
         {/* 받아 둔 목록이 있으면 다시 받기 실패는 알리지 않는다(옛 목록과 문구가 같이 뜨지 않게). */}
         {isError && !data && <p className="text-subtle text-sm">댓글을 불러오지 못했습니다.</p>}
