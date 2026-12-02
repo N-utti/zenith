@@ -186,10 +186,12 @@ NAME_TOOL = {
         "required": ["name"],
     },
 }
-NAME_MIN_SCORE = (
-    0.5  # 이보다 안 비슷하면 열지 않고 가까운 이름만 알려 준다(엉뚱한 문서로 답하지 않게)
-)
+# 이보다 안 비슷하면 열지 않고 가까운 이름만 알려 준다(엉뚱한 문서로 답하지 않게). 0.5 는 「개인정보처리방침」 이
+# 「개인정보 보호 교육」 을 여는 값이었다(리뷰 실측) — ponytail: 실문서로 더 조정한다
+NAME_MIN_SCORE = 0.55
+NAME_NEAR_SCORE = 0.3  # 못 열었을 때 「가장 가까운 이름」 으로 알려 주는 하한
 NAME_OTHERS = 5  # 결과에 같이 알려 주는 다른 후보 수
+NAME_MAX_CHARS = 200  # 견주는 이름의 길이 상한
 NAME_FOLDER_DOCS = 30  # 폴더를 열었을 때 목록에 싣는 문서 수(최근 고친 것부터)
 # 파일 만들기(README 55) — 「엑셀로 만들어 줘」. 모델이 낸 표를 서버가 xlsx 로 써서 7일 첨부(README 51)로 저장하고
 # 파일 카드(내려받기)로 돌려준다. /ai/chat 에만 준다 — 팩트체크·cite 에는 뜻이 없고, 채팅 /ai 는 카드가 없어 내려받을
@@ -385,21 +387,23 @@ async def _read(
 
 
 def _name_key(text: str) -> str:
-    """이름 비교용 — NFC·소문자, 글자와 숫자만(띄어쓰기·기호·밑줄 차이는 같은 이름으로 본다)."""
-    return "".join(ch for ch in unicodedata.normalize("NFC", text).casefold() if ch.isalnum())
+    """이름 비교용 — NFKC·소문자, 글자와 숫자만(띄어쓰기·기호·밑줄·전각 차이는 같은 이름으로 본다)."""
+    return "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
 
 
 def _name_score(want: str, title: str) -> float:
     """사용자가 말한 이름과 실제 이름이 얼마나 비슷한가(0~1). 같으면 1, 한쪽이 다른 쪽을 품으면(「취업규칙」 ↔
-    「취업규칙 2026 개정」) 길이 비율만큼 높게, 그 밖은 글자 배열의 겹침(difflib)."""
+    「취업규칙 2026 개정」) 길이 비율만큼 높게, 그 밖은 글자 배열의 겹침(difflib).
+    품는 쪽의 가산은 짧은 쪽이 두 글자 이상일 때만 — 「1」·「회」 한 글자가 아무 문서나 열지 않게(리뷰 실측)."""
     a, b = _name_key(want), _name_key(title)
     if not a or not b:
         return 0.0
     if a == b:
         return 1.0
     score = difflib.SequenceMatcher(None, a, b).ratio()
-    if a in b or b in a:
-        score = max(score, 0.6 + 0.4 * min(len(a), len(b)) / max(len(a), len(b)))
+    short, long = sorted((len(a), len(b)))
+    if short >= 2 and (a in b or b in a):
+        score = max(score, 0.4 + 0.6 * short / long)
     return score
 
 
@@ -417,19 +421,33 @@ async def _open_by_name(
     `folder_id`(질문 범위)가 있으면 그 폴더 아래에서만 찾는다."""
     name = inp.get("name")
     kind = inp.get("kind")
-    if not isinstance(name, str) or not _name_key(name):
+    # 이름은 200자까지만 본다 — 제목이 그보다 길 일이 없고, 긴 글을 통째로 넣으면 견주기(difflib)가 서버를 붙잡는다(보안 리뷰)
+    if not isinstance(name, str) or not _name_key(name := name[:NAME_MAX_CHARS]):
         return {"content": "name 에 폴더나 문서의 이름을 넣습니다.", "is_error": True}, 0
     if budget <= 0:
         return {"content": "이 답변의 전문 읽기 한도를 다 썼습니다.", "is_error": True}, 0
     async with session_scope() as db:
         paths = await _folder_paths(db, user)
+        parents = dict(
+            (
+                await db.execute(
+                    select(Folder.id, Folder.parent_id).where(Folder.id.in_(paths.keys()))
+                )
+            ).all()
+        )
+
+        def under(fid: uuid.UUID | None, root: uuid.UUID) -> bool:
+            """fid 가 root 자신이거나 그 아래인가 — 경로 글자가 아니라 부모 id 로 본다(이름이 같은 폴더가 섞이지 않게)."""
+            seen: set[uuid.UUID] = set()
+            while fid is not None and fid not in seen:  # seen: 폴더 고리에서도 끝난다
+                if fid == root:
+                    return True
+                seen.add(fid)
+                fid = parents.get(fid)
+            return False
+
         if folder_id is not None:  # 질문 범위 폴더와 그 아래만
-            root = paths.get(folder_id)
-            paths = (
-                {i: p for i, p in paths.items() if p == root or p.startswith(root + "/")}
-                if root is not None
-                else {}
-            )
+            paths = {i: p for i, p in paths.items() if under(i, folder_id)}
         docs = (
             (
                 await db.execute(
@@ -462,7 +480,7 @@ async def _open_by_name(
             return f"{'문서' if c[1] == 'doc' else '폴더'} 《{_body(_oneline(c[3]))}》"
 
         if not found or found[0][0] < NAME_MIN_SCORE:
-            near = ", ".join(label(c) for c in found[:NAME_OTHERS])
+            near = ", ".join(label(c) for c in found[:NAME_OTHERS] if c[0] >= NAME_NEAR_SCORE)
             return {
                 "content": "이름이 비슷한 폴더·문서가 없습니다."
                 + (f" 가장 가까운 이름: {near}. 사용자에게 어느 것인지 묻습니다." if near else "")
@@ -478,10 +496,23 @@ async def _open_by_name(
         if best_kind == "doc":
             doc = next(d for d in docs if d.id == best_id)
             if best_id in read_ids:
+                had = next((c.n for c in sources if c.doc_id == best_id), None)
                 return {
-                    "content": f"가장 비슷한 것은 문서 《{_body(_oneline(best_name))}》 인데, 이미 위에 전문이 있습니다."
+                    "content": f"가장 비슷한 것은 문서 《{_body(_oneline(best_name))}》 인데, 이미 위에 전문이 있습니다"
+                    + (f"([{had}])." if had else ".")
                 }, 0
-            full = await db.scalar(select(Document.text_cache).where(Document.id == best_id)) or ""
+            # 후보를 고른 뒤에도 열람 조건을 다시 건다(read_document 와 같다) — 그사이 옮겨졌거나 꺼진 문서를 내주지 않게
+            full = (
+                await db.scalar(
+                    select(Document.text_cache).where(
+                        Document.id == best_id,
+                        Document.deleted_at.is_(None),
+                        Document.ai_source.is_(True),
+                        Document.folder_id.in_(acl.visible_folder_ids(user)),
+                    )
+                )
+                or ""
+            )
             text = full[:budget]
             n = len(sources) + 1
             sources.append(
@@ -499,16 +530,12 @@ async def _open_by_name(
             note = f"\n(본문이 길어 앞 {len(text)}자만)" if len(full) > len(text) else ""
             # 본문은 <문서> 태그 안, 서버 문구는 밖(read_document 와 같다)
             content = (
-                f"가장 비슷한 것: 문서 《{_body(_oneline(best_name))}》 — 폴더 {_body(paths[doc.folder_id])}{exact}\n"
+                f"가장 비슷한 것: 문서 《{_body(_oneline(best_name))}》 — 폴더 {_body(_oneline(paths[doc.folder_id]))}{exact}\n"
                 f"[{n}] 전문:\n<문서>\n{_body(text)}\n</문서>{note}{tail}"
             )
             return {"content": content}, len(text)
         # 폴더 — 그 아래(모든 깊이)의 문서 목록. 번호를 매겨 read_document 로 읽게 한다
-        inside = [
-            d
-            for d in docs
-            if paths[d.folder_id] == best_name or paths[d.folder_id].startswith(best_name + "/")
-        ]
+        inside = [d for d in docs if under(d.folder_id, best_id)]
         shown = inside[:NAME_FOLDER_DOCS]
         heads = (
             dict(
@@ -524,12 +551,24 @@ async def _open_by_name(
             else {}
         )
     lines = [
-        f"가장 비슷한 것: 폴더 《{_body(best_name)}》{exact} — 문서 {len(inside)}건"
+        f"가장 비슷한 것: 폴더 《{_body(_oneline(best_name))}》{exact} — 문서 {len(inside)}건"
         + (f"(최근 고친 {len(shown)}건만 싣는다)" if len(inside) > len(shown) else "")
     ]
+    used = len(lines[0]) + len(tail)
     for d in shown:
         n = len(sources) + 1
         head = _oneline(heads.get(d.id, ""))
+        where = paths[d.folder_id][len(best_name) :].lstrip("/")
+        line = (
+            f"[{n}] 《{_body(_oneline(d.title))}》"
+            + (f" (하위 폴더 {_body(_oneline(where))})" if where else "")
+            + f" {d.updated_at.strftime('%Y-%m-%d')} — {_body(head[:120])}"
+        )
+        if used + len(line) + 1 > budget:
+            # 예산을 넘는 줄은 번호(카드)도 만들지 않는다 — 모델이 못 본 번호가 근거 목록에 남지 않게(리뷰)
+            lines.append("(읽기 한도에 걸려 여기까지만 싣는다)")
+            break
+        used += len(line) + 1
         sources.append(
             Citation(
                 n=n,
@@ -541,16 +580,11 @@ async def _open_by_name(
                 path=paths[d.folder_id].rsplit("/", 1)[-1],
             )
         )
-        where = paths[d.folder_id][len(best_name) :].lstrip("/")
-        lines.append(
-            f"[{n}] 《{_body(_oneline(d.title))}》"
-            + (f" (하위 폴더 {_body(where)})" if where else "")
-            + f" {d.updated_at.strftime('%Y-%m-%d')} — {_body(head[:120])}"
-        )
+        lines.append(line)
     if not shown:
         lines.append("(이 폴더에는 AI 가 읽을 수 있는 문서가 없습니다)")
     content = "\n".join(lines) + tail
-    return {"content": content[:budget]}, min(len(content), budget)
+    return {"content": content}, min(len(content), budget)
 
 
 class MakeError(Exception):
