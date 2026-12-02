@@ -147,9 +147,8 @@ class DocPatchIn(BaseModel):
     folder_id: uuid.UUID | None = None
     ai_source: bool | None = None
     locked: bool | None = None  # 임원만(403). 잠긴 문서는 이 칸 말고는 못 바꾼다(423)
-    pinned: bool | None = (
-        None  # 상단 고정·해제, 임원만(README 81). 잠긴 문서도 된다(내용 변경이 아니다)
-    )
+    # 상단 고정·해제, 임원만(README 81). 잠긴 문서도 된다(내용 변경이 아니다)
+    pinned: bool | None = None
 
 
 class TreeOut(BaseModel):
@@ -329,11 +328,11 @@ async def _assert_no_cycle(db: AsyncSession, folder_id: uuid.UUID, new_parent: u
     raise ApiError(422, "VALIDATION", "폴더가 너무 깊거나 상위 폴더에 고리가 있습니다.")
 
 
-async def _set_pinned(
-    db: AsyncSession, request: Request, user: User, item: Folder | Document, pinned: bool
+async def _require_pin_editor(
+    db: AsyncSession, request: Request, user: User, item: Folder | Document
 ) -> None:
-    """상단 고정·해제(README 81) — 전 직원 화면에 올리는 일이라 게시판 공지 고정처럼 임원만(403 + 감사).
-    이미 고정된 것을 또 고정해도 시각은 그대로다(순서가 흔들리지 않게)."""
+    """상단 고정·해제(README 81)는 전 직원 화면에 올리는 일이라 게시판 공지 고정처럼 임원만(403 + 감사).
+    세션에 아무것도 올리기 전에 부른다 — 여기의 commit 이 다른 변경을 같이 내보내지 않게."""
     if user.role != "exec":
         audit.record(
             db,
@@ -345,6 +344,14 @@ async def _set_pinned(
         )
         await db.commit()
         raise ApiError(403, "FORBIDDEN", "상단 고정은 임원만 바꿀 수 있습니다.")
+
+
+def _set_pinned(
+    db: AsyncSession, request: Request, user: User, item: Folder | Document, pinned: bool
+) -> None:
+    """고정 시각을 적는다 — 요청의 다른 검사가 다 끝난 뒤, 마지막 commit 바로 앞에서 부른다. 먼저 적으면 뒤따르는
+    거부(개인 폴더 문서의 잠금 403)가 감사를 commit 하며 고정까지 내보낸다(리뷰).
+    이미 고정된 것을 또 고정해도 시각은 그대로다(순서가 흔들리지 않게)."""
     if pinned == (item.pinned_at is not None):
         return
     item.pinned_at = _now() if pinned else None
@@ -480,7 +487,7 @@ async def update_folder(
     allowed = changes.pop("allowed_users", "unset")
     pinned = changes.pop("pinned", None)
     if pinned is not None:
-        await _set_pinned(db, request, user, folder, pinned)
+        await _require_pin_editor(db, request, user, folder)
     # 개인 폴더 자체(이름·정렬·볼 사람)는 주인만 고친다(README 74) — 주인이 고른 사람은 안을 보고 고칠 뿐이다
     acl.require_private_owner(user, folder.owner_id)
     own_private = folder.owner_id is not None  # 여기까지 왔으면 내 개인 폴더다
@@ -527,6 +534,8 @@ async def update_folder(
         setattr(folder, key, value)
     if allowed != "unset":
         await _set_members(db, folder, allowed)
+    if pinned is not None:
+        _set_pinned(db, request, user, folder, pinned)
     await db.commit()
     await db.refresh(folder)
     return (await _folder_out(db, [folder]))[0]
@@ -849,8 +858,9 @@ async def update_doc(
     pinned = changes.pop("pinned", None)
     if pinned is not None:
         # 고정은 내용 변경이 아니다 — 잠긴 문서도 되고, 「이어서 작업」 순서·마지막 편집자를 건드리지 않는다
-        await _set_pinned(db, request, user, doc, pinned)
+        await _require_pin_editor(db, request, user, doc)
         if not changes:
+            _set_pinned(db, request, user, doc, pinned)
             await db.commit()
             await db.refresh(doc)
     if not changes:
@@ -936,6 +946,8 @@ async def update_doc(
             target_id=doc.id,
             detail={"locked": changes["locked"]},
         )
+    if pinned is not None:
+        _set_pinned(db, request, user, doc, pinned)
     await db.commit()
     if hidden:
         await yjs.kick_others(doc.id, user.id)

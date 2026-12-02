@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from httpx import AsyncClient
-from sqlalchemy import event, select
+from sqlalchemy import event, func, select
 from sqlalchemy.engine import Engine
 
 from app import audit
@@ -794,8 +794,17 @@ async def test_workspace_pin(client: AsyncClient, users: Users, app_db) -> None:
     await client.patch(doc_url, json={"locked": True}, headers=csrf(client))
     r = await client.patch(doc_url, json={"pinned": False, "title": "x"}, headers=csrf(client))
     assert r.status_code == 423
+    assert (await client.get(doc_url)).json()["pinned_at"] == at  # 거절된 요청은 고정도 안 바꾼다
     r = await client.patch(doc_url, json={"pinned": False}, headers=csrf(client))
     assert r.status_code == 200 and r.json()["pinned_at"] is None and r.json()["locked"] is True
+    unpinned = await app_db.scalar(
+        select(func.count())
+        .select_from(AuditEvent)
+        .where(
+            AuditEvent.kind == "docs.pinned", AuditEvent.detail["pinned"].as_boolean().is_(False)
+        )
+    )
+    assert unpinned == 1
     r = await client.patch(
         folder_url, json={"pinned": False, "title": "새 이름"}, headers=csrf(client)
     )
@@ -871,3 +880,33 @@ async def test_doc_lock(client: AsyncClient, users: Users, app_db) -> None:
     assert r.status_code == 200 and r.json()["title"] == "바꾼 제목"
     r = await client.patch(url, json={"locked": None}, headers=csrf(client))
     assert r.status_code == 422
+
+
+async def test_pin_is_not_committed_by_a_later_denial(
+    client: AsyncClient, users: Users, app_db
+) -> None:
+    """고정과 같이 보낸 다른 칸이 403 으로 거절되면 고정도 남지 않는다(리뷰) — 개인 폴더 문서의 잠금은 주인만이라,
+    볼 사람으로 지정된 임원이 `{pinned, locked}` 를 보내면 잠금 거부가 감사를 commit 한다."""
+    await _root(app_db)
+    await login(client, "sujin@zenith.co.kr")
+    r = await client.post(
+        "/api/folders",
+        json={"title": "내 것", "private": True, "allowed_users": [str(users.exec.id)]},
+        headers=csrf(client),
+    )
+    assert r.status_code == 201, r.text
+    doc = await _doc(client, r.json()["id"], "내 메모")
+    url = f"/api/docs/{doc['id']}"
+    await login(client, "jaeho@zenith.co.kr")
+    r = await client.patch(url, json={"pinned": True, "locked": True}, headers=csrf(client))
+    assert r.status_code == 403
+    assert (await client.get(url)).json()["pinned_at"] is None
+    assert (
+        await app_db.scalar(
+            select(func.count()).select_from(AuditEvent).where(AuditEvent.kind == "docs.pinned")
+        )
+        == 0
+    )
+    # 고정만 보내면 된다 — 볼 수 있는 임원이다(README 81 d)
+    r = await client.patch(url, json={"pinned": True}, headers=csrf(client))
+    assert r.status_code == 200 and r.json()["pinned_at"] is not None
