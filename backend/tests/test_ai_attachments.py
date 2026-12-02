@@ -659,6 +659,13 @@ def test_zip_members_with_doctype_are_rejected() -> None:
         {"word/document.xml": docx_xml("본문"), "word/media/a.png": b"\x89PNG\r\n\x1a\n\x00binary"}
     )
     assert extract.extract("a.docx", ok) == "본문"
+    # 바깥 DTD 만 가리키는 선언은 통과한다 — 그림 도구가 낸 SVG 가 든 멀쩡한 문서(Codex 리뷰)
+    svg = (
+        b'<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" '
+        b'"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg"/>'
+    )
+    with_svg = zipped({"word/document.xml": docx_xml("본문"), "word/media/image1.svg": svg})
+    assert extract.extract("a.docx", with_svg) == "본문"
     assert "## 매출" in extract.extract("a.xlsx", xlsx_bytes())
 
 

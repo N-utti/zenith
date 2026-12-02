@@ -187,7 +187,7 @@ class _RootSeen(Exception):
 
 
 def _no_dtd(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> None:
-    """zip 항목이 XML 이고 DOCTYPE 을 가졌으면 거절한다. 내부 엔티티는 707바이트 docx 를 11.7MB 로 부풀린다(보안 점검
+    """zip 항목이 XML 이고 엔티티를 정의할 수 있는 DOCTYPE(내부 서브셋)을 가졌으면 거절한다. 내부 엔티티는 707바이트 docx 를 11.7MB 로 부풀린다(보안 점검
     2026-12-02 재현 — expat 은 배율 100 아래를 막지 않고, 항목 상한 10MB 면 1GB 가 된다). 워드·한글·엑셀은 DOCTYPE 을 쓰지 않는다.
     이름이 아니라 내용으로 본다(openpyxl 은 rels 가 가리키는 아무 이름이나 XML 로 읽는다). 실제 파서와 같은 expat 으로 첫 요소
     앞까지만 읽어, 인코딩(UTF-16)으로 숨긴 DOCTYPE 도 잡고 비용은 항목마다 수십 바이트다. 그림 같은 비 XML 은 expat 오류로
@@ -200,10 +200,18 @@ def _no_dtd(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> None:
     def reject(*_a: object) -> None:
         raise Unsupported("xml-dtd")
 
+    def doctype(_name: str, _system: str | None, _public: str | None, subset: int) -> None:
+        # 엔티티는 내부 서브셋(`[ … ]`)에서만 정의된다. 바깥 DTD 만 가리키는 선언(문서에 든 SVG 그림의
+        # `<!DOCTYPE svg PUBLIC …>`)은 expat 이 읽어 오지 않아 해가 없다 — 멀쩡한 문서를 거절하지 않게 통과(Codex 리뷰).
+        # ponytail: 내부 서브셋을 쓰는 옛 일러스트레이터 SVG 가 든 문서는 거절된다. 필요해지면 실제로 읽히는 항목만 검사
+        if subset:
+            reject()
+
     def seen(*_a: object) -> None:
         raise _RootSeen
 
-    parser.StartDoctypeDeclHandler = reject
+    parser.StartDoctypeDeclHandler = doctype
+    parser.EntityDeclHandler = reject
     parser.StartElementHandler = seen
     try:
         with z.open(info) as f:

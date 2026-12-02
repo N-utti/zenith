@@ -43,19 +43,13 @@ class ArchiveFile(BaseModel):
     ]  # all = 로그인한 전원, members = 그 채널 멤버만(비공개·DM) 또는 등급 폴더의 문서
 
 
-@router.get(
-    "/archive",
-    response_model=Items[ArchiveFile],
-    summary="자료실 — 내가 받을 수 있는 채팅 첨부·문서 파일을 올린 지 최근 순으로(최대 200). 04 에 없던 경로",
-)
-async def list_archive(
-    limit: int = Query(200, ge=1, le=200),
-    user: User = Depends(current_user),
-    db: AsyncSession = Depends(get_db),
-) -> Items[ArchiveFile]:
+async def chat_files(
+    db: AsyncSession, user: User, limit: int, channel_id: uuid.UUID | None = None
+) -> list[ArchiveFile]:
+    """채팅 첨부 — 내가 멤버인 채널의, 첨부가 붙은 메시지(최근 순). 메시지 하나에 첨부가 여럿일 수 있어 limit 개 메시지면
+    충분하다. `channel_id` 를 주면 그 채널만(채팅 /ai 의 자료실 — 다른 방 첨부에 밀려 잘리지 않게)."""
     items: list[ArchiveFile] = []
-    # 채팅 — 내가 멤버인 채널의, 첨부가 붙은 메시지. 메시지 하나에 첨부가 여럿일 수 있어 limit 개 메시지면 충분하다
-    rows = await db.execute(
+    stmt = (
         select(Message, User, Channel)
         .join(User, User.id == Message.author_id)
         .join(Channel, Channel.id == Message.channel_id)
@@ -69,7 +63,9 @@ async def list_archive(
         .order_by(Message.created_at.desc(), Message.id.desc())
         .limit(limit)
     )
-    chat_rows = rows.all()
+    if channel_id is not None:
+        stmt = stmt.where(Message.channel_id == channel_id)
+    chat_rows = (await db.execute(stmt)).all()
     dm_ids = {c.id for _, _, c in chat_rows if c.is_dm}
     peers: dict[uuid.UUID, str] = {}
     if dm_ids:  # DM 이름은 상대 이름 — 채널당 한 번(search.py 와 같은 방식)
@@ -95,6 +91,20 @@ async def list_archive(
                     scope="members" if channel.is_dm or channel.is_private else "all",
                 )
             )
+    return items
+
+
+@router.get(
+    "/archive",
+    response_model=Items[ArchiveFile],
+    summary="자료실 — 내가 받을 수 있는 채팅 첨부·문서 파일을 올린 지 최근 순으로(최대 200). 04 에 없던 경로",
+)
+async def list_archive(
+    limit: int = Query(200, ge=1, le=200),
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Items[ArchiveFile]:
+    items = await chat_files(db, user, limit)
     # 문서 — 기록부에 doc_id 가 있고 문서가 살아 있는 것, 그리고 내가 볼 수 있는 폴더의 것(README 57)
     doc_rows = await db.execute(
         select(StoredFile, User, Document.title, Document.folder_id)

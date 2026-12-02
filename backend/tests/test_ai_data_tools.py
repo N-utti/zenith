@@ -214,6 +214,15 @@ async def test_archive_and_read_file_follow_download_rules(
         users.lead, "archive", {}, budget=50_000, via="test", channel_id=general.id
     )
     assert "회의록.txt" in out["content"] and "연봉.txt" not in out["content"]
+    # 다른 방 첨부가 아무리 많아도 이 방 것이 목록에서 밀려나지 않는다(그 방만 직접 읽는다)
+    from app.routers import archive as ar
+
+    assert [f.name for f in await ar.chat_files(app_db, users.lead, 1, general.id)] == [
+        "회의록.txt"
+    ]
+    assert [f.name for f in await ar.chat_files(app_db, users.lead, 1)] == [
+        "연봉.txt"
+    ]  # 전체에선 더 최근 것
     out = await data_tools.run(
         users.lead, "read_file", {"url": sec_url}, budget=50_000, via="test", channel_id=general.id
     )

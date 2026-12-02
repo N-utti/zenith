@@ -341,13 +341,14 @@ async def _archive(
 ) -> dict[str, object]:
     from app.routers import archive as ar
 
-    found = (await ar.list_archive(limit=200, user=user, db=db)).items
-    if only_channel is not None:
+    if only_channel is None:
+        found = (await ar.list_archive(limit=200, user=user, db=db)).items
+    else:
         # 채팅 /ai — 이 방의 첨부만. 문서 파일은 봇이 보는 것만(질문자만 보는 등급·개인 폴더의 파일명·제목이 방에 안 나가게)
         docs = (await ar.list_archive(limit=200, user=acl_user or user, db=db)).items
-        found = [f for f in found if f.source == "chat" and f.source_id == only_channel] + [
-            f for f in docs if f.source == "doc"
-        ]
+        found = await ar.chat_files(db, user, 200, only_channel)
+        found += [f for f in docs if f.source == "doc"]
+        found.sort(key=lambda f: f.created_at, reverse=True)
     q = inp.get("query")
     q = q.strip().lower() if isinstance(q, str) else ""
     items = [f for f in found if not q or q in f.name.lower() or q in f.source_title.lower()][
