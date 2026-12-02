@@ -12,14 +12,15 @@ function titleOf(node: TreeNode): string {
   return node.kind === 'folder' ? node.folder.title : node.doc.title
 }
 
-/** 폴더는 `sort` 순, 같으면 이름순. 문서는 폴더 뒤에 이름순으로 붙는다. */
+/**
+ * 폴더는 폴더끼리, 문서는 문서끼리(폴더가 앞) `sort` 순, 같으면 이름순. 0 은 「손대지 않음」이라
+ * 순서를 정한 적 없는 것은 맨 위에 이름순으로 온다(백엔드 README 84).
+ */
 function ordered(nodes: TreeNode[]): TreeNode[] {
+  const sortOf = (node: TreeNode) => (node.kind === 'folder' ? node.folder.sort : node.doc.sort)
   return [...nodes].sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
-    if (a.kind === 'folder' && b.kind === 'folder' && a.folder.sort !== b.folder.sort) {
-      return a.folder.sort - b.folder.sort
-    }
-    return titleOf(a).localeCompare(titleOf(b))
+    return sortOf(a) - sortOf(b) || titleOf(a).localeCompare(titleOf(b))
   })
 }
 
@@ -159,22 +160,34 @@ export function canDrop(
   return true
 }
 
-/** 사이드바 맨 위 「고정」 묶음의 한 줄. 폴더는 하위 트리 없이 바로가기 한 줄이다. */
-export type PinnedItem = { kind: 'folder'; folder: Folder } | { kind: 'doc'; doc: DocSummary }
+/** 사이드바가 그리는 두 덩이. 맨 위 「고정」 묶음과 그 밖의 본 목록. */
+export interface SidebarTree {
+  pinned: TreeNode[]
+  main: TreeNode[]
+}
+
+const pinnedAt = (node: TreeNode) => (node.kind === 'folder' ? node.folder : node.doc).pinned_at
 
 /**
- * 상단에 고정된 폴더·문서(백엔드 README 81). 고정한 순(오래된 것 먼저)이다. 휴지통 문서는 서버가 이미
- * 빼고 주지만 `buildTree` 와 같은 안전망으로 한 번 더 뺀다.
+ * 상단에 고정된 폴더·문서(백엔드 README 81)를 본 목록에서 빼 「고정」 묶음으로 가른다. 깊은 곳의 것도
+ * 원래 자리에서 빠지고 묶음에만 나온다. 고정 폴더는 하위 트리를 데리고 가되, 그 안에 또 고정된 것은
+ * 묶음에 따로 나오니 하위에서도 뺀다. 묶음은 고정한 순(오래된 것 먼저)이다.
+ *
+ * 사이드바만 쓴다. 폴더 목록 화면·새 문서 폴더 고르기는 `buildTree` 의 전체 트리를 그대로 쓴다.
  */
-export function pinnedItems({ folders, docs }: DocTreeData): PinnedItem[] {
-  const at = (item: PinnedItem) =>
-    Date.parse((item.kind === 'folder' ? item.folder.pinned_at : item.doc.pinned_at) ?? '')
-  return [
-    ...folders.filter((f) => f.pinned_at).map((folder) => ({ kind: 'folder' as const, folder })),
-    ...docs
-      .filter((d) => d.pinned_at && !d.deleted_at)
-      .map((doc) => ({ kind: 'doc' as const, doc })),
-  ].sort((a, b) => at(a) - at(b))
+export function splitPinned(tree: TreeNode[]): SidebarTree {
+  const pinned: TreeNode[] = []
+  const strip = (nodes: TreeNode[]): TreeNode[] =>
+    nodes.flatMap((node) => {
+      const kept: TreeNode =
+        node.kind === 'folder' ? { ...node, children: strip(node.children) } : node
+      if (!pinnedAt(node)) return [kept]
+      pinned.push(kept)
+      return []
+    })
+  const main = strip(tree)
+  const at = (node: TreeNode) => Date.parse(pinnedAt(node) ?? '')
+  return { pinned: pinned.sort((a, b) => at(a) - at(b)), main }
 }
 
 /** 최근 수정순. */
@@ -207,17 +220,112 @@ export function folderSummary(node: FolderNode): string {
 }
 
 /**
- * 사이드바 폴더에 펼쳐 둘 문서. `limit` 개를 넘으면 최근 수정순으로 그만큼만 보이고 나머지는
- * 폴더 목록 화면(`/docs?folder=`)으로 넘긴다. 주간 보고처럼 매주 쌓이는 폴더가 사이드바를
- * 끝없이 늘이지 않게 한다. 지금 열린 문서는 오래됐어도 빼지 않는다. 빠지면 어디를 보고 있는지 잃는다.
+ * 사이드바가 한 폴더의 문서를 늘어놓는 전체 순서. 누가 순서를 정한 폴더(하나라도 `sort > 0`)거나
+ * `limit` 개 이하면 트리 순서(sort·이름) 그대로, 아니면 최근 수정순이다. 주간 보고처럼 매주 쌓이는
+ * 폴더는 최근 것이 위로 와야 미리보기(`previewDocs`)가 쓸모 있다. 순서 바꾸기도 이 목록을 바탕으로
+ * 삼는다(화면에 보이는 순서와 저장되는 순서가 같아야 한다).
+ */
+export function sidebarDocs(docs: DocSummary[], limit: number): DocSummary[] {
+  if (docs.length <= limit || docs.some((d) => d.sort > 0))
+    return [...docs].sort((a, b) => a.sort - b.sort || a.title.localeCompare(b.title))
+  return [...docs].sort(byRecent)
+}
+
+/**
+ * 사이드바 폴더에 펼쳐 둘 문서. `sidebarDocs` 의 앞 `limit` 개만 보이고 나머지는 폴더 목록 화면
+ * (`/docs?folder=`)으로 넘긴다. 사이드바를 끝없이 늘이지 않게 한다. 지금 열린 문서는 밀려났어도
+ * 빼지 않는다. 빠지면 어디를 보고 있는지 잃는다.
  */
 export function previewDocs(docs: DocSummary[], limit: number, openId?: string): DocSummary[] {
-  if (docs.length <= limit) return docs
-  const recent = [...docs].sort(byRecent)
-  const shown = recent.slice(0, limit)
-  const open = recent.find((d) => d.id === openId)
+  const all = sidebarDocs(docs, limit)
+  const shown = all.slice(0, limit)
+  const open = all.find((d) => d.id === openId)
   if (open && !shown.includes(open)) shown.push(open)
   return shown
+}
+
+/**
+ * 사이드바에서 이것과 같은 부모·같은 종류인 형제의 id(화면 순서). `ids` 는 순서 바꾸기가 서버에 적어
+ * 보낼 전체 목록이고, `shown` 은 그중 화면에 그린 것(문서는 미리보기 앞 `limit` 개)이다. 끼우기와
+ * 「위로/아래로 이동」의 이웃은 `shown` 에서 찾는다. 미리보기 끝에 덧붙은 열린 문서는 `shown` 밖이다.
+ * 고정으로 빠진 것은 들어가지 않는다(안 적으면 서버가 그대로 둔다). 고정 묶음 맨 위 줄끼리와 최상위의
+ * 문서(부모가 없는 고아)는 순서를 정할 자리가 없어 `null` 이다.
+ *
+ * 최상위에서는 남의 개인 폴더(서버가 자리를 안 바꾼다)와 고리·고아로 올려 그린 폴더(`parent_id` 가
+ * 있어 서버의 최상위 조건에 안 맞는다)를 뺀다(백엔드 README 84). 그 줄 자체도 `null` 이다.
+ */
+export function siblingsOf(
+  { pinned, main }: SidebarTree,
+  item: TreeItem,
+  limit: number,
+  meId: string,
+): { parentId: string | null; ids: string[]; shown: string[] } | null {
+  const idsIn = (nodes: TreeNode[]) =>
+    item.kind === 'folder'
+      ? nodes.flatMap((n) => (n.kind === 'folder' ? [n.folder.id] : []))
+      : sidebarDocs(
+          nodes.flatMap((n) => (n.kind === 'doc' ? [n.doc] : [])),
+          limit,
+        ).map((d) => d.id)
+  const found = (parentId: string | null, ids: string[]) => ({
+    parentId,
+    ids,
+    shown: item.kind === 'doc' ? ids.slice(0, limit) : ids,
+  })
+  const roots = idsIn(
+    main.filter(
+      (n) =>
+        n.kind === 'folder' &&
+        n.folder.parent_id === null &&
+        !(n.folder.owner_id && n.folder.owner_id !== meId),
+    ),
+  )
+  if (item.kind === 'folder' && roots.includes(item.id)) return found(null, roots)
+  const walk = (nodes: TreeNode[]): ReturnType<typeof found> | null => {
+    for (const node of nodes) {
+      if (node.kind !== 'folder') continue
+      const ids = idsIn(node.children)
+      if (ids.includes(item.id)) return found(node.folder.id, ids)
+      const deeper = walk(node.children)
+      if (deeper) return deeper
+    }
+    return null
+  }
+  return walk([...pinned, ...main])
+}
+
+/**
+ * 형제 목록에서 `moved` 를 `target` 의 앞(`after` 가 false)이나 뒤로 옮긴 id 배열. 둘 중 하나가
+ * 목록에 없거나(다른 부모·다른 종류) 자기 자신이거나 옮겨도 그대로면 `null`.
+ */
+export function reorderIds(
+  ids: string[],
+  moved: string,
+  target: string,
+  after: boolean,
+): string[] | null {
+  if (moved === target || !ids.includes(moved) || !ids.includes(target)) return null
+  const rest = ids.filter((id) => id !== moved)
+  rest.splice(rest.indexOf(target) + (after ? 1 : 0), 0, moved)
+  return rest.join() === ids.join() ? null : rest
+}
+
+/**
+ * 끄는 포인터가 줄의 어디쯤인지로 정하는 놓을 자리. `y` 는 포인터, `top`·`height` 는 그 줄이다.
+ * 문서 줄은 위쪽 절반이면 앞, 아래쪽 절반이면 뒤. 폴더 줄은 위 1/4 이면 앞, 아래 1/4 이면 뒤,
+ * 가운데는 그 폴더 안으로 옮기기(`into`)다. 펼친 폴더의 아래 1/4 도 안으로다. 선은 머리 줄 밑에
+ * 그어지는데 실제로는 하위 전체 뒤로 가서 어긋난다.
+ */
+export function dropSlot(
+  kind: TreeItem['kind'],
+  y: number,
+  top: number,
+  height: number,
+  expanded = false,
+): 'before' | 'after' | 'into' {
+  const at = (y - top) / height
+  if (kind === 'doc') return at < 0.5 ? 'before' : 'after'
+  return at < 0.25 ? 'before' : at > 0.75 && !expanded ? 'after' : 'into'
 }
 
 const MIN_ROLE_LABEL: Record<Folder['min_role'], string> = {

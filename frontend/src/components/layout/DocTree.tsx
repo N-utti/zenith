@@ -1,7 +1,9 @@
-import { Fragment, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
+import { useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { useMutationState } from '@tanstack/react-query'
 import { Link, NavLink, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronRight,
   CornerLeftUp,
@@ -54,6 +56,7 @@ import {
   useImportDoc,
   useMoveNode,
   useRenameDoc,
+  useReorderTree,
   useRenameFolder,
   useSetDocLocked,
   useSetFolderAccess,
@@ -63,10 +66,13 @@ import {
   ancestorsOf,
   buildTree,
   canDrop,
+  dropSlot,
   folderAccessLabel,
-  pinnedItems,
   privateRootOf,
   previewDocs,
+  reorderIds,
+  siblingsOf,
+  splitPinned,
   type TreeItem,
   type TreeNode,
 } from '@/features/docs/tree'
@@ -141,6 +147,10 @@ interface RowActions {
   dragId: string | null
   /** 끌고 있는 것이 지금 올라가 있는 놓을 자리. 그 폴더가 스스로를 강조한다. */
   over: string | null
+  /** 같은 형제 사이에 끼울 자리. 그 줄의 위(`after` false)나 아래 가장자리에 선을 긋는다. */
+  insert: { id: string; after: boolean } | null
+  /** 그 폴더에 든 문서 수(고정으로 사이드바에서 빠진 것까지). 「전체 N개 보기」는 폴더 목록 화면의 수를 적는다. */
+  docTotal: (folderId: string) => number
   /** 우클릭 메뉴가 열려 있는 문서·폴더의 id. 어느 줄의 메뉴인지 보이게 그 줄을 칠해 둔다. */
   menuId: string | null
   /** 파일을 가져오는 중인 폴더와 몇 번째인지. 그 줄 끝에서 돈다. */
@@ -183,14 +193,12 @@ const indent = (depth: number) => 8 + depth * 16
 /** 펼친 폴더 안쪽을 따라 내려가는 세로선. 폴더 화살표(20px 칸)의 가운데에 선다. */
 const guideLeft = (depth: number) => indent(depth) + 10
 
-/** 원래 자리의 줄에 다는 고정 표시(백엔드 README 81). 맨 위 「고정」 묶음에도 있다는 뜻이다. */
-function PinMark() {
-  return (
-    <Pin role="img" aria-label="상단 고정됨" className="text-subtle size-3.5 shrink-0">
-      <title>상단 고정됨</title>
-    </Pin>
-  )
-}
+/** 끼울 자리의 선. 레이아웃을 밀지 않게 줄 안쪽 그림자로 위·아래 가장자리에 2px 를 긋는다. */
+const insertLine = (insert: RowActions['insert'], id: string) =>
+  insert?.id === id &&
+  (insert.after
+    ? 'shadow-[inset_0_-2px_0_var(--color-accent)]'
+    : 'shadow-[inset_0_2px_0_var(--color-accent)]')
 
 function DocRow({
   node,
@@ -213,6 +221,7 @@ function DocRow({
         ROW,
         rowTone(active, actions.menuId === id),
         actions.dragId === id && 'opacity-40',
+        insertLine(actions.insert, id),
       )}
     >
       <NavLink
@@ -235,7 +244,6 @@ function DocRow({
           )}
         </span>
         <span className="truncate">{node.doc.title}</span>
-        {node.doc.pinned_at && <PinMark />}
       </NavLink>
     </div>
   )
@@ -317,7 +325,12 @@ function FolderRow({
       <div
         data-row
         data-long-press
-        className={cn(ROW, 'font-medium', rowTone(current, actions.menuId === id))}
+        className={cn(
+          ROW,
+          'font-medium',
+          rowTone(current, actions.menuId === id),
+          insertLine(actions.insert, id),
+        )}
       >
         {/*
           앞자리 하나가 아이콘과 화살표를 겸한다(노션). 평소엔 폴더 아이콘, 줄에 마우스를 올리거나
@@ -361,7 +374,6 @@ function FolderRow({
           className={cn(ROW_LINK, 'px-1.5')}
         >
           <span className="truncate">{title}</span>
-          {node.folder.pinned_at && <PinMark />}
           {access && (
             <Lock role="img" aria-label={access} className="text-subtle size-3.5 shrink-0">
               <title>{access}</title>
@@ -428,13 +440,13 @@ function FolderRow({
               <Link
                 to={`/docs?folder=${id}`}
                 onClick={actions.onNavigate}
-                aria-label={`${title} 전체 ${docs.length}개 보기`}
+                aria-label={`${title} 전체 ${actions.docTotal(id)}개 보기`}
                 className={cn(ROW_LINK, 'pr-2.5')}
                 style={{ paddingLeft: indent(depth + 1) }}
               >
                 {/* 문서 줄의 아이콘 자리만큼 비워 글자를 같은 세로줄에 세운다. */}
                 <span className="size-5 shrink-0" />
-                전체 {docs.length}개 보기
+                전체 {actions.docTotal(id)}개 보기
               </Link>
             </div>
           )}
@@ -457,6 +469,7 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   const renameDoc = useRenameDoc()
   const deleteFolder = useDeleteFolder()
   const moveNode = useMoveNode()
+  const reorderTree = useReorderTree()
   const setLocked = useSetDocLocked()
   const setFolder = useSetFolderAccess()
 
@@ -465,29 +478,14 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   const empty = useMemo(() => ({ folders: [], docs: [] }), [])
   const tree = useMemo(() => buildTree(data ?? empty), [data, empty])
   const openPath = useMemo(() => new Set(ancestorsOf(docId, data ?? empty)), [docId, data, empty])
-  const pinned = useMemo(() => pinnedItems(data ?? empty), [data, empty])
-
-  /*
-   * 고정 묶음의 폴더 줄. 원래 자리의 그 폴더를 조상까지 펼치고 그리로 스크롤한다. 펼침은 폴더 줄마다의
-   * 상태라서 기억(`expandedIds`)에 적고 트리를 다시 마운트해 읽힌다.
-   * 대상 폴더와 조상을 펼치고 기억한다(대상 폴더 자신도 펼친 채로 남는 것이 의도다).
-   * ponytail: 다시 마운트는 트리 전체다. 폴더가 수백 개라 끊겨 보이면 펼칠 id 를 줄에 내려 주는 쪽으로.
-   */
-  const treeRef = useRef<HTMLDivElement>(null)
-  const [revealKey, setRevealKey] = useState(0)
-  const revealFolder = (id: string) => {
-    const byId = new Map((data?.folders ?? []).map((f) => [f.id, f]))
-    // 깊이 상한은 고리 방어다(`privateRootOf` 와 같은 64).
-    for (let f = byId.get(id), n = 0; f && n < 64; f = byId.get(f.parent_id ?? ''), n += 1)
-      rememberExpanded(f.id, true)
-    setRevealKey((k) => k + 1)
-    // 펼친 하위까지 든 놓을 자리가 아니라 그 폴더의 줄로 간다. 하위가 길면 줄이 화면 밖으로 밀린다.
-    requestAnimationFrame(() =>
-      treeRef.current
-        ?.querySelector(`[data-drop="${CSS.escape(id)}"] > [data-row]`)
-        ?.scrollIntoView({ block: 'center' }),
-    )
-  }
+  // 고정한 것은 맨 위 「고정」 묶음에만 그리고 본 목록에서는 뺀다(사이드바만. 다른 화면은 `tree` 그대로).
+  const view = useMemo(() => splitPinned(tree), [tree])
+  const docTotals = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const d of data?.docs ?? [])
+      if (!d.deleted_at) counts.set(d.folder_id, (counts.get(d.folder_id) ?? 0) + 1)
+    return counts
+  }, [data])
 
   /** 열려 있는 이름 입력창. 새 폴더는 부모 id 를, 이름 변경은 그 폴더나 문서를 들고 있다. */
   const [naming, setNaming] = useState<
@@ -509,6 +507,7 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   /** 끌고 있는 것과, 그것이 올라가 있는 놓을 자리(`data-drop` 값). */
   const [drag, setDrag] = useState<TreeItem | null>(null)
   const [over, setOver] = useState<string | null>(null)
+  const [insert, setInsert] = useState<RowActions['insert']>(null)
   const toRoot = !!drag && !!data && canDrop(drag, null, data, meId)
 
   /*
@@ -633,7 +632,7 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   const move = (item: TreeItem, to: string | null, confirmed = false) => {
     const moved = find(item)
     // 앞 이동의 응답이 오기 전에는 트리가 아직 옛 모습이다. 그때 또 옮기면 되돌릴 자리를 틀리게 읽는다.
-    if (!moved || moveNode.isPending) return
+    if (!moved || moveNode.isPending || reorderTree.isPending) return
     const from = 'folder_id' in moved ? moved.folder_id : moved.parent_id
     // 되돌리기는 방금 한 일을 거꾸로 하는 것이라 이 확인을 거치지 않는다(아래 토스트는 `moveNode` 를 바로 부른다).
     const folders = data?.folders ?? []
@@ -663,6 +662,24 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   }
 
   /**
+   * 같은 형제 사이에서 순서를 바꾼다(백엔드 README 84). 사이드바에 보이는 형제 목록(`siblingsOf`)에서
+   * 옮긴 배열을 그 종류만 실어 보낸다. 고정으로 빠진 것은 안 적어 서버가 그대로 둔다.
+   */
+  const reorder = (item: TreeItem, target: string, after: boolean) => {
+    // 앞 요청이 다시 받기까지 끝나기 전에는 옛 순서로 계산한 목록이 그 변경을 덮는다.
+    if (moveNode.isPending || reorderTree.isPending) return
+    const siblings = siblingsOf(view, item, PREVIEW_DOCS, meId)
+    const ids = siblings && reorderIds(siblings.ids, item.id, target, after)
+    if (!siblings || !ids) return
+    void reorderTree
+      .mutateAsync({
+        parent_id: siblings.parentId,
+        ...(item.kind === 'doc' ? { docs: ids } : { folders: ids }),
+      })
+      .catch((err: unknown) => fail(err, '순서를 바꾸지 못했습니다.'))
+  }
+
+  /**
    * 바깥에서 끌어 온 파일이 올라간 폴더. 드라이브처럼 폴더에 놓으면 그 폴더로 가져온다. 문서는 폴더
    * 안에만 살아서 최상위 자리는 받지 않는다. 트리 안의 끌기(`drag`)와는 따로 센다.
    */
@@ -678,13 +695,37 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   const zoneAt = (e: DragEvent): string | null => {
     if (!drag || !data || !(e.target instanceof Element)) return null
     if (!e.dataTransfer.types.includes(DRAG_TYPE)) return null
+    // 잠긴 문서는 다른 폴더로 못 옮긴다(423). 같은 폴더 안 끼우기(`insertAt`)만 된다.
+    if (drag.kind === 'doc' && data.docs.find((d) => d.id === drag.id)?.locked) return null
     const zone = e.target.closest<HTMLElement>('[data-drop]')?.dataset.drop
     return zone !== undefined && canDrop(drag, zone || null, data, meId) ? zone : null
+  }
+
+  /**
+   * 포인터 아래 줄이 끌고 있는 것과 같은 형제(같은 부모·같은 종류)면 그 줄의 앞이나 뒤에 끼울 자리.
+   * 폴더 줄 가운데는 끼우기가 아니라 그 폴더 안으로 옮기기라 null 이다(`dropSlot`).
+   */
+  const insertAt = (e: DragEvent): RowActions['insert'] => {
+    if (!drag || !(e.target instanceof Element) || !e.dataTransfer.types.includes(DRAG_TYPE))
+      return null
+    const link = e.target.closest('[data-row]')?.querySelector<HTMLElement>('a[data-drag]')
+    const id = link?.dataset.id
+    if (!link || !id || id === drag.id || link.dataset.drag !== drag.kind) return null
+    // 이웃은 화면에 그린 것끼리만(잘린 미리보기 뒤·덧붙은 열린 문서는 빠진다).
+    const shown = siblingsOf(view, drag, PREVIEW_DOCS, meId)?.shown
+    if (!shown?.includes(id) || !shown.includes(drag.id)) return null
+    const row = link.closest('[data-row]')!
+    const rect = row.getBoundingClientRect()
+    const expanded =
+      row.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded') === 'true'
+    const slot = dropSlot(drag.kind, e.clientY, rect.top, rect.height, expanded)
+    return slot === 'into' ? null : { id, after: slot === 'after' }
   }
 
   const endDrag = () => {
     setDrag(null)
     setOver(null)
+    setInsert(null)
   }
 
   /*
@@ -698,13 +739,9 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
       const row = e.target.closest<HTMLElement>('[data-drag]')
       const id = row?.dataset.id
       if (!row || !id) return
-      // 앞 이동이 끝나기 전에는 끌기도 시작하지 않는다(`move` 의 가드와 같은 이유).
-      if (moveNode.isPending) return e.preventDefault()
-      // 잠긴 문서는 옮길 수 없다(423). 오른쪽에 열기로 끄는 것만 남긴다.
-      if (row.dataset.drag === 'doc' && data?.docs.find((d) => d.id === id)?.locked) {
-        e.dataTransfer.setData(DOC_DRAG_TYPE, id)
-        return setDragCard(e, row)
-      }
+      // 앞 이동·순서 바꾸기가 끝나기 전에는 끌기도 시작하지 않는다(`move` 의 가드와 같은 이유).
+      if (moveNode.isPending || reorderTree.isPending) return e.preventDefault()
+      // 잠긴 문서도 끈다. 다른 폴더로 옮기기는 `zoneAt` 이 막고 같은 폴더 안 순서 바꾸기와 오른쪽에 열기만 된다.
       setDrag({ kind: row.dataset.drag === 'folder' ? 'folder' : 'doc', id })
       e.dataTransfer.setData(DRAG_TYPE, id)
       if (row.dataset.drag === 'doc') e.dataTransfer.setData(DOC_DRAG_TYPE, id)
@@ -712,6 +749,16 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
     },
     onDragOver: (e: DragEvent) => {
       const fileZone = fileZoneAt(e)
+      const slot = fileZone ? null : insertAt(e)
+      // dragover 는 쉴 새 없이 온다. 자리가 같으면 상태를 그대로 둬 트리를 다시 그리지 않는다.
+      setInsert((prev) => (prev?.id === slot?.id && prev?.after === slot?.after ? prev : slot))
+      if (slot) {
+        // 끼우기일 때는 폴더 바탕 강조를 켜지 않는다. 선 하나만 보인다.
+        setOver(null)
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+        return
+      }
       const zone = fileZone ?? zoneAt(e)
       setOver(zone)
       if (zone === null) return
@@ -719,7 +766,9 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
       e.dataTransfer.dropEffect = fileZone ? 'copy' : 'move'
     },
     onDragLeave: (e: DragEvent) => {
-      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null)
+      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+      setOver(null)
+      setInsert(null)
     },
     onDrop: (e: DragEvent) => {
       const fileZone = fileZoneAt(e)
@@ -727,6 +776,12 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
         // 채팅 입력창도 창 전체에서 파일을 받는다. 막아 두면 그쪽이 같이 붙이지 않는다.
         e.preventDefault()
         void runImport([...e.dataTransfer.files], fileZone)
+        return endDrag()
+      }
+      const slot = insertAt(e)
+      if (drag && slot) {
+        e.preventDefault()
+        reorder(drag, slot.id, slot.after)
         return endDrag()
       }
       const zone = zoneAt(e)
@@ -741,20 +796,16 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
 
   /** `target` 이 든 줄의 메뉴를 (x, y) 에 띄운다. 줄이 아니면 false. */
   const openMenuAt = (target: Element, x: number, y: number) => {
-    // 고정 묶음의 줄(`data-pin`)도 원래 자리의 줄과 같은 메뉴를 띄운다. 그 줄은 끌리지 않아 `data-drag` 가 없다.
-    const link = target
-      .closest('[data-row]')
-      ?.querySelector<HTMLElement>('a[data-drag], [data-pin]')
+    const link = target.closest('[data-row]')?.querySelector<HTMLAnchorElement>('a[data-drag]')
     const id = link?.dataset.id
     if (!link || !id) return false
     // 키보드로 열면 포인터 좌표가 없다. 그 줄 바로 아래에 띄운다.
     const rect = link.getBoundingClientRect()
     setMenu({
-      item: { kind: (link.dataset.drag ?? link.dataset.pin) === 'folder' ? 'folder' : 'doc', id },
+      item: { kind: link.dataset.drag === 'folder' ? 'folder' : 'doc', id },
       x: x || rect.left,
       y: y || rect.bottom,
-      // 고정 묶음의 폴더 줄은 버튼이라 주소가 없다. 주소는 문서 메뉴의 「새 탭에서 열기」만 쓴다.
-      href: link instanceof HTMLAnchorElement ? link.href : '',
+      href: link.href,
     })
     return true
   }
@@ -777,6 +828,8 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   const actions: RowActions = {
     dragId: drag?.id ?? null,
     over,
+    insert,
+    docTotal: (folderId) => docTotals.get(folderId) ?? 0,
     menuId: menu?.item.id ?? null,
     importing,
     onNavigate,
@@ -881,6 +934,31 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   }
 
   const menuTarget = menu && find(menu.item)
+  // 메뉴의 「위로 이동」「아래로 이동」(터치·키보드용). 같은 형제 목록에서 한 칸. 고정 묶음 맨 위 줄은 없다.
+  // 이웃은 화면에 그린 것(`shown`)에서 찾는다. 숨은 문서 쪽이나 덧붙은 열린 문서는 항목이 없다.
+  const menuSiblings = menu ? (siblingsOf(view, menu.item, PREVIEW_DOCS, meId)?.shown ?? []) : []
+  const menuIndex = menu ? menuSiblings.indexOf(menu.item.id) : -1
+  const menuUp = menuIndex > 0 ? menuSiblings[menuIndex - 1] : undefined
+  const menuDown =
+    menuIndex >= 0 && menuIndex < menuSiblings.length - 1 ? menuSiblings[menuIndex + 1] : undefined
+  const orderItems = menu && (menuUp || menuDown) && (
+    <>
+      {menuUp && (
+        <ContextMenuItem
+          icon={ArrowUp}
+          label="위로 이동"
+          onSelect={() => reorder(menu.item, menuUp, false)}
+        />
+      )}
+      {menuDown && (
+        <ContextMenuItem
+          icon={ArrowDown}
+          label="아래로 이동"
+          onSelect={() => reorder(menu.item, menuDown, true)}
+        />
+      )}
+    </>
+  )
   const movingTarget = moving && find(moving)
   // 대상이 트리에서 사라졌으면(다른 사람이 지웠거나 옮겼다) 닫는다. 상태를 남겨 두면 그것이 다시
   // 나타날 때 메뉴와 창이 옛 자리에 저절로 다시 뜬다.
@@ -910,7 +988,7 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   }
 
   return (
-    <div ref={treeRef} {...dragHandlers} {...longPress} onContextMenu={openMenu}>
+    <div {...dragHandlers} {...longPress} onContextMenu={openMenu}>
       <input
         ref={filePicker}
         type="file"
@@ -935,86 +1013,44 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
       )}
 
       {/*
-        상단 고정(백엔드 README 81). 원래 자리의 줄은 그대로 두고 여기에 바로가기 한 줄씩 더 그린다.
-        끌기의 원본·놓을 자리가 아니다(`data-drag`·`data-drop` 없음, 링크 끌기도 끈다). 우클릭은 `data-pin` 으로
-        원래 자리와 같은 메뉴를 띄운다.
+        상단 고정(백엔드 README 81). 고정한 폴더·문서는 여기에만 그린다(본 목록에서는 뺐다). 진짜 줄이라
+        폴더는 펼치고 그 안에서 평소처럼 만들고 끌어 놓는다. 묶음 맨 위 줄끼리의 순서는 고정한 순이다.
       */}
-      {pinned.length > 0 && (
+      {view.pinned.length > 0 && (
         <div aria-label="고정" role="group" className="border-line mb-1 border-b pb-1">
           <p className="text-subtle flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium">
             <Pin className="size-3" aria-hidden />
             고정
           </p>
-          {pinned.map((item) => {
-            const id = item.kind === 'doc' ? item.doc.id : item.folder.id
-            const tone = rowTone(item.kind === 'doc' && docId === id, menu?.item.id === id)
-            return item.kind === 'doc' ? (
-              <div key={id} data-row data-long-press className={cn(ROW, tone)}>
-                {/* NavLink 가 아니다. 「현재 페이지」(aria-current)는 원래 자리 줄 하나만 단다. */}
-                <Link
-                  to={`/docs/${id}`}
-                  onClick={onNavigate}
-                  draggable={false}
-                  data-pin="doc"
-                  data-id={id}
-                  className={cn(ROW_LINK, 'pr-2.5')}
-                  style={{ paddingLeft: indent(0) }}
-                >
-                  <span className="text-subtle grid size-5 shrink-0 place-items-center">
-                    {item.doc.locked ? (
-                      <FileLock
-                        role="img"
-                        aria-label="잠긴 문서"
-                        className="size-4"
-                        strokeWidth={2}
-                      >
-                        <title>잠긴 문서</title>
-                      </FileLock>
-                    ) : (
-                      <FileText className="size-4" strokeWidth={2} />
-                    )}
-                  </span>
-                  <span className="truncate">{item.doc.title}</span>
-                </Link>
-              </div>
+          {view.pinned.map((node) =>
+            node.kind === 'folder' ? (
+              <FolderRow
+                key={node.folder.id}
+                node={node}
+                depth={0}
+                openPath={openPath}
+                actions={actions}
+              />
             ) : (
-              <div key={id} data-row data-long-press className={cn(ROW, 'font-medium', tone)}>
-                <button
-                  type="button"
-                  onClick={() => revealFolder(id)}
-                  data-pin="folder"
-                  data-id={id}
-                  aria-label={`${item.folder.title} 폴더로 가기`}
-                  className={cn(ROW_LINK, 'cursor-pointer pr-2.5 text-left')}
-                  style={{ paddingLeft: indent(0) }}
-                >
-                  <span className="text-subtle grid size-5 shrink-0 place-items-center">
-                    <Folder className="size-4" strokeWidth={2} />
-                  </span>
-                  <span className="truncate">{item.folder.title}</span>
-                </button>
-              </div>
-            )
-          })}
+              <DocRow key={node.doc.id} node={node} depth={0} actions={actions} />
+            ),
+          )}
         </div>
       )}
 
-      {/* 고정 묶음의 폴더 줄이 펼침을 다시 읽히려고 키를 바꾼다(위 `revealFolder`). */}
-      <Fragment key={revealKey}>
-        {tree.map((node) =>
-          node.kind === 'folder' ? (
-            <FolderRow
-              key={node.folder.id}
-              node={node}
-              depth={0}
-              openPath={openPath}
-              actions={actions}
-            />
-          ) : (
-            <DocRow key={node.doc.id} node={node} depth={0} actions={actions} />
-          ),
-        )}
-      </Fragment>
+      {view.main.map((node) =>
+        node.kind === 'folder' ? (
+          <FolderRow
+            key={node.folder.id}
+            node={node}
+            depth={0}
+            openPath={openPath}
+            actions={actions}
+          />
+        ) : (
+          <DocRow key={node.doc.id} node={node} depth={0} actions={actions} />
+        ),
+      )}
 
       {/* 안쪽 폴더를 끄는 동안에는 최상위로 빼는 자리가 된다. 폴더 줄 사이에는 놓을 틈이 없다. */}
       <button
@@ -1095,6 +1131,7 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
                 label="다른 폴더로 이동"
                 onSelect={() => setMoving(menu.item)}
               />
+              {orderItems}
               {/* 개인 폴더는 주인이 「볼 사람」을 고른다(백엔드 README 74). 그 아래 폴더는 따라가서 메뉴가 없다.
                   그 밖의 폴더는 임원이 열람 권한을 건다. */}
               {(menuPrivateRoot
@@ -1176,6 +1213,8 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
                     }
                   />
                 )}
+              {/* 순서도 내용 변경이 아니라 잠긴 문서도 된다(백엔드 README 84). */}
+              {orderItems}
               {/* 고정은 내용 변경이 아니라 잠긴 문서도 된다. 그래서 아래 잠금 조건 밖에 둔다. */}
               {isExec && (
                 <ContextMenuItem

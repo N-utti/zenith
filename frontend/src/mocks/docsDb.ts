@@ -81,6 +81,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: minutesAgo(7 * 1440),
+    sort: 0,
   },
   {
     id: 'd-1',
@@ -92,6 +93,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: null,
+    sort: 0,
   },
   {
     id: 'd-2',
@@ -103,6 +105,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: null,
+    sort: 0,
   },
   {
     id: 'd-3',
@@ -114,6 +117,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: null,
+    sort: 0,
   },
   {
     id: 'd-4',
@@ -125,6 +129,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: null,
+    sort: 0,
   },
   {
     id: 'd-5',
@@ -136,6 +141,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: null,
+    sort: 0,
   },
   {
     id: 'd-6',
@@ -147,6 +153,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: null,
+    sort: 0,
   },
   // 지난주들. 사이드바는 폴더마다 최근 5개만 펼친다(DocTree `PREVIEW_DOCS`). 넘치는 모양을 보려고 둔다.
   {
@@ -159,6 +166,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: null,
+    sort: 0,
   },
   {
     id: 'd-8',
@@ -170,6 +178,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: null,
+    sort: 0,
   },
   {
     id: 'd-9',
@@ -181,6 +190,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: null,
+    sort: 0,
   },
   {
     id: 'd-10',
@@ -192,6 +202,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: null,
+    sort: 0,
   },
   {
     id: 'd-11',
@@ -203,6 +214,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: false,
     pinned_at: null,
+    sort: 0,
   },
   // 임원이 잠근 문서(백엔드 #619). 읽기·댓글만 되는 화면을 목에서 보려고 둔다.
   {
@@ -215,6 +227,7 @@ export const DOCS: DocSummary[] = [
     ai_source: true,
     locked: true,
     pinned_at: null,
+    sort: 0,
   },
 ]
 
@@ -434,8 +447,47 @@ export function docTree(user?: Pick<User, 'id' | 'role'>): DocTreeData {
   const visible = (folderId: string) => !user || canViewFolder(user, folderId)
   return {
     folders: FOLDERS.filter((folder) => visible(folder.id)),
-    docs: DOCS.filter((doc) => !doc.deleted_at && visible(doc.folder_id)),
+    // 문서는 `sort`·이름 순이다(백엔드 README 84).
+    docs: DOCS.filter((doc) => !doc.deleted_at && visible(doc.folder_id)).sort(
+      (a, b) => a.sort - b.sort || a.title.localeCompare(b.title),
+    ),
   }
+}
+
+/**
+ * 한 폴더(null 은 최상위) 바로 아래의 순서를 적힌 대로 1부터 매긴다(`PUT /tree/order`, 백엔드 README 84).
+ * 틀린 것이 하나라도 있으면 아무것도 안 바꾸고 이유를 돌려준다(422). 안 적힌 것은 그대로다.
+ * 최상위의 남의 개인 폴더는 적어도 자리를 바꾸지 않는다.
+ */
+export function reorderTree(
+  user: Pick<User, 'id' | 'role'>,
+  parentId: string | null,
+  folderIds: string[],
+  docIds: string[],
+): string | null {
+  if (parentId !== null && (!findFolder(parentId) || !canViewFolder(user, parentId)))
+    return '없는 폴더입니다.'
+  if (parentId === null && docIds.length) return '최상위에는 문서가 없습니다.'
+  if (new Set(folderIds).size !== folderIds.length || new Set(docIds).size !== docIds.length)
+    return '같은 것을 두 번 적었습니다.'
+  // 바꿀 것이 없으면 그대로 204(서버와 같다).
+  if (!folderIds.length && !docIds.length) return null
+  const folders = folderIds.map(findFolder)
+  const docs = docIds.map(findDoc)
+  const okFolders = folders.every(
+    (f) => f && f.parent_id === parentId && canViewFolder(user, f.id),
+  )
+  const okDocs = docs.every(
+    (d) => d && !d.deleted_at && d.folder_id === parentId && canViewFolder(user, d.folder_id),
+  )
+  if (!okFolders || !okDocs) return '그 폴더 바로 아래에 있는 것만 적을 수 있습니다.'
+  folders.forEach((f, i) => {
+    if (f && !(f.owner_id && f.owner_id !== user.id)) f.sort = i + 1
+  })
+  docs.forEach((d, i) => {
+    if (d) d.sort = i + 1
+  })
+  return null
 }
 
 export function findFolder(id: string): Folder | undefined {
@@ -484,6 +536,8 @@ export function updateFolder(
   // 서버는 문자열 순으로 정렬해 준다.
   if (input.allowed_users !== undefined)
     folder.allowed_users = [...new Set(input.allowed_users)].sort()
+  // 다른 부모로 옮기면 순서는 0 이다. 같은 요청에 `sort` 를 주면 그 값(백엔드 README 84).
+  if (input.parent_id !== undefined && input.parent_id !== folder.parent_id) folder.sort = 0
   if (input.parent_id !== undefined) folder.parent_id = input.parent_id
   if (input.sort !== undefined) folder.sort = input.sort
   return folder
@@ -566,6 +620,7 @@ export function createDoc(
     ai_source: aiSource,
     locked: false,
     pinned_at: null,
+    sort: 0,
   }
   DOCS.unshift(doc)
   return doc
@@ -595,6 +650,8 @@ export function touchDoc(
   // 빈 본문으로 최근 문서 순서를 흔들지 않는다. 백엔드도 아무것도 안 바꾸고 그대로 준다.
   if (input.title === undefined && input.folder_id === undefined) return doc
   if (input.title !== undefined) doc.title = input.title
+  // 다른 폴더로 옮기면 순서는 0(그 폴더 맨 위, 이름순)이다(백엔드 README 84).
+  if (input.folder_id !== undefined && input.folder_id !== doc.folder_id) doc.sort = 0
   if (input.folder_id !== undefined) doc.folder_id = input.folder_id
   doc.updated_at = new Date().toISOString()
   doc.updated_by = { id: user.id, name: user.name }

@@ -391,16 +391,19 @@ const pinnedTree = {
   docs: [{ ...lockedTree.docs[0], pinned_at: '2026-12-01T09:00:00Z' }],
 } as unknown as DocTreeData
 
-test('고정한 폴더·문서는 맨 위 「고정」 묶음에 고정한 순으로 한 줄씩 보이고, 원래 자리에는 핀 표시가 붙는다', () => {
+test('고정한 폴더·문서는 맨 위 「고정」 묶음에만 고정한 순으로 보이고, 원래 자리에서는 빠진다', () => {
   const container = render(newClient(), pinnedTree)
   const group = container.querySelector('[role="group"][aria-label="고정"]')!
-  const rows = [...group.querySelectorAll<HTMLElement>('[data-pin]')]
+  const rows = [...group.querySelectorAll<HTMLElement>('a[data-drag]')]
   // 아이콘의 대체 글(title)을 빼고 이름 칸만 읽는다.
   expect(rows.map((el) => el.lastElementChild?.textContent)).toEqual(['취업규칙', '기획'])
-  // 바로가기 한 줄이다. 끌리지 않고 하위 트리도 다시 그리지 않는다.
-  expect(group.querySelector('[data-drag], [data-drop], [aria-expanded]')).toBeNull()
+  // 진짜 줄이다. 끌리고, 폴더는 놓을 자리이고 펼칠 수 있다.
   expect(rows[0].getAttribute('href')).toBe('/docs/d-1')
-  expect(folderRow(container).querySelector('[aria-label="상단 고정됨"]')).not.toBeNull()
+  expect(group.querySelector('[data-drop="f-1"] button[aria-expanded]')).not.toBeNull()
+  // 두 번 보이지 않는다. 고정 폴더 안에 든 고정 문서도 그 폴더 아래에는 없다.
+  expect(container.querySelectorAll('[data-drop="f-1"]')).toHaveLength(1)
+  expect(container.querySelectorAll('a[data-id="d-1"]')).toHaveLength(1)
+  expect(container.querySelector('[aria-label="상단 고정됨"]')).toBeNull()
 })
 
 test('고정된 것이 없으면 「고정」 묶음을 그리지 않는다', () => {
@@ -415,7 +418,7 @@ test('임원은 고정 묶음의 잠긴 문서 줄에서도 「고정 해제」�
       Promise.resolve(path === '/docs/d-1' ? { id: 'd-1', pinned_at: null } : pinnedTree),
     )
     const container = render(newClient(), pinnedTree)
-    const items = openMenu(container.querySelector('[data-pin="doc"]')!)
+    const items = openMenu(container.querySelector('[aria-label="고정"] a[data-drag="doc"]')!)
     expect(items).toContain('고정 해제')
     expect(items).not.toContain('이름 변경')
     const unpin = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
@@ -435,10 +438,10 @@ test('임원은 고정 묶음의 잠긴 문서 줄에서도 「고정 해제」�
 
 test('사원에게는 고정 메뉴가 없다', () => {
   const container = render(newClient(), pinnedTree)
-  expect(openMenu(container.querySelector('[data-pin="folder"]')!)).not.toContain('고정 해제')
+  expect(openMenu(container.querySelector('a[data-drag="folder"]')!)).not.toContain('고정 해제')
 })
 
-test('접힌 조상 아래의 고정 폴더를 누르면 원래 자리의 그 폴더와 조상이 펼쳐지고 그 줄로 스크롤한다', () => {
+test('접힌 조상 아래의 고정 폴더는 묶음 맨 위에 진짜 폴더 줄로 나와 바로 펼치고, 원래 자리에는 없다', () => {
   // 펼침 기억은 모듈 전역이라 앞 테스트와 겹치지 않는 id 를 쓴다.
   const nested = {
     folders: [
@@ -453,35 +456,52 @@ test('접힌 조상 아래의 고정 폴더를 누르면 원래 자리의 그 �
     ],
     docs: [],
   } as unknown as DocTreeData
-  const scrolled = vi.fn()
-  // jsdom 에는 CSS.escape·scrollIntoView 가 없고 requestAnimationFrame 은 늦게 돈다.
-  vi.stubGlobal('CSS', { escape: (s: string) => s })
-  const frames: FrameRequestCallback[] = []
-  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
-  Element.prototype.scrollIntoView = scrolled
-  try {
-    const container = render(newClient(), nested)
-    const expanded = (id: string) =>
-      container
-        .querySelector(`[data-drop="${id}"] > [data-row] button[aria-expanded]`)
-        ?.getAttribute('aria-expanded')
-    expect(expanded('p-top')).toBe('false')
-    expect(container.querySelector('[data-drop="p-sub"]')).toBeNull()
+  const container = render(newClient(), nested)
+  const group = container.querySelector('[role="group"][aria-label="고정"]')!
+  const sub = () => group.querySelector('[data-drop="p-sub"] > [data-row] button[aria-expanded]')!
+  expect(sub().getAttribute('aria-expanded')).toBe('false')
+  act(() => (sub() as HTMLButtonElement).click())
+  expect(sub().getAttribute('aria-expanded')).toBe('true')
+  // 원래 부모를 펼쳐도 그 아래에는 없다.
+  const top = container.querySelector<HTMLButtonElement>(
+    '[data-drop="p-top"] > [data-row] button[aria-expanded]',
+  )!
+  if (top.getAttribute('aria-expanded') === 'false') act(() => top.click())
+  expect(container.querySelector('[data-drop="p-top"] [data-drop="p-sub"]')).toBeNull()
+  expect(container.querySelectorAll('[data-drop="p-sub"]')).toHaveLength(1)
+})
 
-    act(() => container.querySelector<HTMLButtonElement>('[data-pin="folder"]')!.click())
+test('메뉴의 「위로 이동」은 사이드바 형제 순서에서 한 칸 올려 그 종류만 보낸다', async () => {
+  const ordered = {
+    folders: [{ ...tree.folders[0], id: 'o-1' }],
+    docs: [
+      { id: 'o-a', folder_id: 'o-1', title: '가', updated_at: '2026-11-16T00:00:00Z', sort: 0 },
+      { id: 'o-b', folder_id: 'o-1', title: '나', updated_at: '2026-11-16T00:00:00Z', sort: 0 },
+    ],
+  } as unknown as DocTreeData
+  api.mockImplementation(() => Promise.resolve(undefined))
+  const container = render(newClient(), ordered)
+  const toggle = container.querySelector<HTMLButtonElement>('[data-drop="o-1"] button[aria-expanded]')!
+  if (toggle.getAttribute('aria-expanded') === 'false') act(() => toggle.click())
 
-    // 그린 뒤의 프레임에서 스크롤한다.
-    frames.forEach((cb) => cb(0))
-    expect(expanded('p-top')).toBe('true')
-    expect(expanded('p-sub')).toBe('true')
-    expect(scrolled).toHaveBeenCalledWith({ block: 'center' })
-    expect(scrolled.mock.contexts[0]).toBe(
-      container.querySelector('[data-drop="p-sub"] > [data-row]'),
-    )
-  } finally {
-    vi.unstubAllGlobals()
-    delete (Element.prototype as Partial<Element>).scrollIntoView
-  }
+  // 맨 위 문서는 「위로 이동」이 없다.
+  const first = openMenu(container.querySelector('a[data-id="o-a"]')!)
+  expect(first).toContain('아래로 이동')
+  expect(first).not.toContain('위로 이동')
+  act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })))
+
+  const items = openMenu(container.querySelector('a[data-id="o-b"]')!)
+  expect(items).toContain('위로 이동')
+  expect(items).not.toContain('아래로 이동')
+  const up = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (el) => el.textContent === '위로 이동',
+  )!
+  act(() => up.click())
+  await act(async () => {})
+  expect(api).toHaveBeenCalledWith('/tree/order', {
+    method: 'PUT',
+    body: JSON.stringify({ parent_id: 'o-1', docs: ['o-b', 'o-a'] }),
+  })
 })
 
 test('사원에게는 고정 안 된 폴더·문서 메뉴에도 「상단에 고정」이 없다', () => {
@@ -490,3 +510,99 @@ test('사원에게는 고정 안 된 폴더·문서 메뉴에도 「상단에 �
   act(() => container.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')?.click())
   expect(openMenu(container.querySelector('a[data-drag="doc"]')!)).not.toContain('상단에 고정')
 })
+
+/** 트리 안 끌기 한 동작. jsdom 에 DataTransfer 가 없어 필요한 칸만 붙인다. */
+function treeDrag(type: string, target: Element, clientY = 0) {
+  const e = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(e, 'clientY', { value: clientY })
+  Object.defineProperty(e, 'dataTransfer', {
+    value: {
+      types: ['application/x-zenith-tree'],
+      files: [],
+      dropEffect: 'none',
+      setData: () => {},
+      setDragImage: () => {},
+    },
+  })
+  act(() => {
+    target.dispatchEvent(e)
+  })
+}
+
+/** `moved` 를 끌어 `target` 줄의 `clientY` 에 놓는다. 줄은 모두 top 100, 높이 28 로 잰다. */
+async function dragOnto(moved: Element, target: Element, clientY: number) {
+  treeDrag('dragstart', moved)
+  treeDrag('dragover', target, clientY)
+  treeDrag('drop', target, clientY)
+  await act(async () => {})
+}
+
+function withMouse(run: () => Promise<void>) {
+  const media = window.matchMedia
+  const rect = Element.prototype.getBoundingClientRect
+  window.matchMedia = (() => ({ matches: true })) as unknown as typeof window.matchMedia
+  Element.prototype.getBoundingClientRect = () => ({ top: 100, height: 28 }) as DOMRect
+  api.mockImplementation(() => Promise.resolve(undefined))
+  return run().finally(() => {
+    window.matchMedia = media
+    Element.prototype.getBoundingClientRect = rect
+  })
+}
+
+const twoFolders = {
+  folders: [
+    { ...tree.folders[0], id: 'g-1', title: '가' },
+    { ...tree.folders[0], id: 'g-2', title: '나' },
+  ],
+  docs: [],
+} as unknown as DocTreeData
+const link = (c: HTMLElement, id: string) => c.querySelector(`a[data-id="${id}"]`)!
+
+test('형제 폴더 줄 가운데에 놓으면 그 안으로 옮긴다', () =>
+  withMouse(async () => {
+    const container = render(newClient(), twoFolders)
+    await dragOnto(link(container, 'g-2'), link(container, 'g-1'), 114)
+    expect(api).toHaveBeenCalledWith('/folders/g-2', {
+      method: 'PATCH',
+      body: JSON.stringify({ parent_id: 'g-1' }),
+    })
+    expect(api).not.toHaveBeenCalledWith('/tree/order', expect.anything())
+  }))
+
+test('형제 폴더 줄 위 1/4 에 놓으면 그 앞에 끼우고 폴더만 보낸다', () =>
+  withMouse(async () => {
+    const container = render(newClient(), twoFolders)
+    await dragOnto(link(container, 'g-2'), link(container, 'g-1'), 102)
+    expect(api).toHaveBeenCalledWith('/tree/order', {
+      method: 'PUT',
+      body: JSON.stringify({ parent_id: null, folders: ['g-2', 'g-1'] }),
+    })
+  }))
+
+test('잠긴 문서는 다른 폴더로 옮기지 않고 같은 폴더 안 끼우기만 된다', () =>
+  withMouse(async () => {
+    const data = {
+      folders: [
+        { ...tree.folders[0], id: 'h-1', title: '가' },
+        { ...tree.folders[0], id: 'h-2', title: '나' },
+      ],
+      docs: [
+        { id: 'h-a', folder_id: 'h-1', title: '갑', updated_at: '2026-11-16T00:00:00Z', locked: true },
+        { id: 'h-b', folder_id: 'h-1', title: '을', updated_at: '2026-11-16T00:00:00Z' },
+      ],
+    } as unknown as DocTreeData
+    const container = render(newClient(), data)
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-drop="h-1"] button[aria-expanded]',
+    )!
+    if (toggle.getAttribute('aria-expanded') === 'false') act(() => toggle.click())
+
+    await dragOnto(link(container, 'h-a'), link(container, 'h-2'), 114)
+    expect(api).not.toHaveBeenCalled()
+
+    await dragOnto(link(container, 'h-a'), link(container, 'h-b'), 120)
+    expect(api).toHaveBeenCalledWith('/tree/order', {
+      method: 'PUT',
+      body: JSON.stringify({ parent_id: 'h-1', docs: ['h-b', 'h-a'] }),
+    })
+  }))

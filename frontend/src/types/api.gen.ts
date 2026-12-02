@@ -335,6 +335,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tree/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 한 폴더 바로 아래의 순서를 한 번에 정한다 — 적힌 순서대로 sort 를 1부터 매긴다
+         * @description 순서는 전 직원이 같이 본다(README 84). 이름을 바꾸고 옮기는 것처럼 그 폴더를 보는 사람이면 누구나 바꾼다.
+         *     내용 변경이 아니라 문서의 수정 시각은 그대로고 잠긴 문서도 된다.
+         */
+        put: operations["reorder_tree_api_tree_order_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/trash": {
         parameters: {
             query?: never;
@@ -3300,6 +3321,8 @@ export interface components {
             locked: boolean;
             /** Pinned At */
             pinned_at: string | null;
+            /** Sort */
+            sort: number;
             /** Ydoc */
             ydoc: string | null;
         };
@@ -3338,6 +3361,8 @@ export interface components {
             locked: boolean;
             /** Pinned At */
             pinned_at: string | null;
+            /** Sort */
+            sort: number;
         };
         /** DocPatchIn */
         DocPatchIn: {
@@ -4990,6 +5015,18 @@ export interface components {
             /** Done */
             done?: boolean | null;
         };
+        /**
+         * TreeOrderIn
+         * @description 한 폴더 바로 아래의 순서(README 84). 적힌 순서대로 `sort` 를 1부터 매긴다. 안 적힌 것은 그대로다.
+         */
+        TreeOrderIn: {
+            /** Parent Id */
+            parent_id?: string | null;
+            /** Folders */
+            folders?: string[];
+            /** Docs */
+            docs?: string[];
+        };
         /** TreeOut */
         TreeOut: {
             /** Folders */
@@ -5923,6 +5960,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TreeOut"];
+                };
+            };
+        };
+    };
+    reorder_tree_api_tree_order_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TreeOrderIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
