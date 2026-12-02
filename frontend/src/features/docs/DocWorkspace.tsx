@@ -17,7 +17,9 @@ import {
   GripVertical,
   Lock,
   LockOpen,
+  Maximize2,
   MessageSquarePlus,
+  Minimize2,
   PanelRightClose,
   PanelRightOpen,
   Sparkles,
@@ -126,7 +128,8 @@ function PresenceBar({ session }: { session: CollabSession }) {
 /**
  * 댓글과 버전 기록, 이 문서에 대한 AI 질문이 같은 자리를 나눠 쓴다.
  *
- * 데스크톱에서는 본문 오른쪽 320~448px(화면이 넓을수록 넓다)에 늘 펼쳐져 있다. 모바일에서는 본문 아래로 내려오는데,
+ * 데스크톱에서는 본문 오른쪽 320~448px(화면이 넓을수록 넓다)에 늘 펼쳐져 있다. 상단 줄의 크게 보기 버튼으로
+ * 문서 칸의 55% 까지 펼친다. 모바일에서는 본문 아래로 내려오는데,
  * 늘 펼쳐 두면 본문이 화면의 1/3 로 줄어든다. 그래서 좁은 폭에서는 탭 줄만 남기고 접어 두고,
  * 탭을 눌러 펼친다(같은 탭을 다시 누르면 접힌다).
  *
@@ -147,6 +150,7 @@ function DocSidebar({
   onFullChange,
   onCollapse,
   hidden,
+  wide,
   children,
 }: {
   tab: SidebarTab
@@ -161,6 +165,8 @@ function DocSidebar({
   onCollapse: () => void
   /** 넓은 화면에서 닫아 뒀는지(상단 줄의 패널 버튼). 좁은 폭은 위의 open 이 따로 여닫는다. */
   hidden: boolean
+  /** 넓은 화면에서 크게 펼쳤는지(상단 줄의 크게 보기 버튼). 좁은 폭은 위의 full 이 따로 있다. */
+  wide: boolean
   children: ReactNode
 }) {
   const TABS: { key: SidebarTab; label: string }[] = [
@@ -389,9 +395,14 @@ function DocSidebar({
           } as CSSProperties
         }
         className={cn(
+          'border-line bg-surface flex min-h-0 w-full flex-col border-t max-lg:shrink-0 max-lg:pointer-coarse:rounded-t-xl lg:border-t-0 lg:border-l',
           // 넓은 화면에서는 패널을 넓힌다(댓글이 좁아 읽기 어렵다는 사용자 제보). 문서 칸의 40% 까지만이라
           // 문서 둘을 나란히 열어 칸이 좁을 때는 320px 로 돌아간다. 본문이 더 좁아지지 않는다.
-          'border-line bg-surface flex min-h-0 w-full flex-col border-t max-lg:shrink-0 max-lg:pointer-coarse:rounded-t-xl lg:w-80 lg:border-t-0 lg:border-l xl:w-[clamp(20rem,40%,24rem)] 2xl:w-[clamp(20rem,40%,28rem)]',
+          // 크게 펼치면 문서 칸의 55%(768px 까지). 본문에 384px 는 남긴다. 그만큼 안 남는 좁은 칸(문서 둘을
+          // 나란히 연 왼쪽)에서는 원래 폭이다.
+          wide
+            ? 'lg:w-[clamp(20rem,min(55%,100%_-_24rem),48rem)]'
+            : 'lg:w-80 xl:w-[clamp(20rem,40%,24rem)] 2xl:w-[clamp(20rem,40%,28rem)]',
           hidden && 'lg:hidden',
           'motion-safe:max-lg:transition-[height] motion-safe:max-lg:duration-500 motion-safe:max-lg:ease-[cubic-bezier(0.32,0.72,0,1)]',
           !full && 'max-lg:pointer-coarse:touch-none max-lg:pointer-coarse:[&_*]:touch-none',
@@ -561,13 +572,16 @@ function blurPanel() {
     active.blur()
 }
 
+/** 넓은 화면에서 패널을 닫아 뒀는지. */
 const HIDDEN_KEY = 'zenith.docPanelHidden'
+/** 넓은 화면에서 패널을 크게 펼쳐 뒀는지(댓글을 한눈에 보려고, 사용자 요청). */
+const WIDE_KEY = 'zenith.docPanelWide'
 
-/** 넓은 화면에서 패널을 닫아 뒀는지. 앱 사이드바 접기처럼 이 브라우저에 남겨 다른 문서에서도 따른다. */
-function usePanelHidden(persist: boolean) {
-  const [hidden, setHidden] = useState(() => {
+/** 패널의 켬/끔 하나. 앱 사이드바 접기처럼 이 브라우저에 남겨 다른 문서에서도 따른다. */
+function usePanelFlag(key: string, persist: boolean) {
+  const [on, setOn] = useState(() => {
     try {
-      return localStorage.getItem(HIDDEN_KEY) === '1'
+      return localStorage.getItem(key) === '1'
     } catch {
       return false
     }
@@ -575,13 +589,13 @@ function usePanelHidden(persist: boolean) {
   useEffect(() => {
     if (!persist) return
     try {
-      if (hidden) localStorage.setItem(HIDDEN_KEY, '1')
-      else localStorage.removeItem(HIDDEN_KEY)
+      if (on) localStorage.setItem(key, '1')
+      else localStorage.removeItem(key)
     } catch {
       // 저장소를 못 열면 이 화면에서만 따른다.
     }
-  }, [hidden, persist])
-  return [hidden, setHidden] as const
+  }, [on, key, persist])
+  return [on, setOn] as const
 }
 
 const HEIGHT_KEY = 'zenith.docPanelHeight'
@@ -934,7 +948,8 @@ function DocSurface({
   /** 좁은 폭에서 패널을 맨 위까지 펼쳤는지. 그동안 본문은 안 보인다. */
   const [sideFull, setSideFull] = useState(false)
   // 오른쪽에 연 문서는 패널이 없다. 처음 읽은 값을 다시 써서 왼쪽이 바꾼 저장값을 덮지 않게 저장을 끈다.
-  const [panelHidden, setPanelHidden] = usePanelHidden(!onCloseSplit)
+  const [panelHidden, setPanelHidden] = usePanelFlag(HIDDEN_KEY, !onCloseSplit)
+  const [panelWide, setPanelWide] = usePanelFlag(WIDE_KEY, !onCloseSplit)
   // 멘션 알림(`?comment=`)으로 들어오면 댓글 탭으로 옮기고 좁은 폭에서도 펼친다. 같은 문서를 연 채로
   // 알림을 눌러도 오도록 값이 바뀔 때마다 본다(렌더 중 상태 조정). 파라미터는 CommentPanel 이
   // 댓글을 찾아 밝힌 뒤 걷는다.
@@ -1220,6 +1235,20 @@ function DocSurface({
               </button>
             </>
           )}
+          {/* 패널을 크게 펼친다. 댓글이 많을 때 한눈에 보려는 것이다. 닫아 둔 동안에는 펼칠 것이 없어 숨긴다. */}
+          {!onCloseSplit && !panelHidden && (
+            <button
+              type="button"
+              aria-label="패널 크게 보기"
+              aria-pressed={panelWide}
+              aria-controls="doc-side-panel"
+              title={panelWide ? '패널 원래 폭으로' : '패널 크게 보기'}
+              onClick={() => setPanelWide(!panelWide)}
+              className="text-subtle hover:text-fg grid size-7 cursor-pointer place-items-center rounded transition-colors max-lg:hidden"
+            >
+              {panelWide ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+            </button>
+          )}
           {/* 넓은 화면에서만. 좁은 폭은 패널의 탭 줄이 여닫는다(같은 일을 하는 버튼을 둘 두지 않는다).
               오른쪽에 연 문서는 패널이 없다. 닫으면 본문을 넓게 보려는 것이라 버전 미리보기도 같이 닫는다. */}
           {!onCloseSplit && (
@@ -1388,6 +1417,7 @@ function DocSurface({
             onFullChange={changeSideFull}
             onCollapse={closePreview}
             hidden={panelHidden}
+            wide={panelWide}
           >
             {tab === 'comments' ? (
               <CommentPanel docId={meta.id} editor={editor} onJump={jumpToBlock} />
