@@ -28,6 +28,7 @@ let usable = true
  * 클라이언트(새로 고치지 않은 탭, 옛 데스크톱 앱)의 편집 연결을 4426 으로 거절하고, 같은 브라우저의 옛 탭과는
  * 사본 이름을 갈라 사본을 거쳐 이어지지 않게 한다. 본문 스키마에 노드·마크 종류를 더하면 이 숫자와 백엔드
  * `backend/app/realtime/yjs.py` 의 `COLLAB_SCHEMA_MIN` 을 같이 올린다. 2 = `docLink`.
+ * 번호를 올릴 때는 바로 앞 번호 이름의 사본(`s2:` 등)도 옛 사본으로 합치게 `legacyDocCacheName` 을 넓힌다.
  * 여기 두는 까닭: 로그인 화면이 이 파일을 먼저 싣는데, 편집기 쪽(`useCollabSession`)을 끌어오면 무겁다.
  */
 export const COLLAB_SCHEMA = 2
@@ -60,8 +61,11 @@ export function docCacheUsable(): boolean {
   return usable
 }
 
-/** 앱이 뜨기 전에 기다리는 일이라, 저장소가 고장 나 목록이 안 오면 여기서 끊고 못 지운 것으로 본다. */
-const LIST_TIMEOUT_MS = 2000
+/**
+ * 앱이 뜨기 전에 기다리는 일이라, 저장소가 고장 나 목록이 안 오면 여기서 끊고 못 지운 것으로 본다.
+ * 옛 이름 사본을 읽을 때(`readLegacyCache`)도 같은 한도를 쓴다.
+ */
+export const LIST_TIMEOUT_MS = 2000
 
 /** 저장소 목록. 저장소가 고장 나 목록이 안 오면 끊고 거부한다. */
 async function listDatabases(): Promise<IDBDatabaseInfo[]> {

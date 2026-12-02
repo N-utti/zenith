@@ -14,6 +14,7 @@ import {
   docCacheUsable,
   hasDocCache,
   legacyDocCacheName,
+  LIST_TIMEOUT_MS,
 } from './localCache'
 
 export interface CollabSession {
@@ -74,11 +75,7 @@ export function useCollabSession(docId: string): CollabSession | null {
     // 복원할 수 없어 버전 기록·되돌리기가 성립하지 않는다. 대신 문서가 계속
     // 커지므로, 릴레이(scripts/collab.js · backend realtime/yjs.py)도 같은 설정이어야 한다.
     const doc = new Y.Doc({ gc: false })
-    // 옛 이름 사본을 합친 뒤에 붙는다(아래 `ready`).
-    const provider = new WebsocketProvider(relayUrl(), docId, doc, {
-      ...RELAY_PARAMS,
-      connect: false,
-    })
+    const provider = new WebsocketProvider(relayUrl(), docId, doc, RELAY_PARAMS)
     const persistence =
       docCacheUsable() && !uncachedDocs.has(docId)
         ? new IndexeddbPersistence(docCacheName(docId), doc)
@@ -171,18 +168,15 @@ export function useCollabSession(docId: string): CollabSession | null {
       provider.once('sync', settle)
       relayTimeout = window.setTimeout(settle, RELAY_WAIT_MS)
     }
-    // 옛 이름 사본의 못 올린 글까지 합친 뒤에 릴레이에 붙고 빈 문서를 판단한다. 옛 사본에만 글이 있는 문서를
-    // 빈 문서로 보고 초안을 심지 않게. 합친 글은 새 이름 사본에 쓰이고 릴레이로도 나간다.
+    // 옛 이름 사본의 못 올린 글까지 합친 뒤에 빈 문서를 판단한다. 옛 사본에만 글이 있는 문서를 빈 문서로 보고
+    // 초안을 심지 않게. 릴레이 연결은 기다리지 않는다. 늦게 합친 글도 업데이트 하나로 릴레이에 나간다.
+    // 어떤 실패에도 `afterLocal` 에 닿게 거부를 삼킨다(못 열면 문서가 영영 안 뜬다).
     const ready = persistence
       ? Promise.all([persistence.whenSynced, readLegacyCache(docId)]).then(([, legacy]) => {
           if (legacy && !cancelled) Y.applyUpdate(doc, legacy)
         })
       : Promise.resolve()
-    void ready.then(() => {
-      if (cancelled) return
-      provider.connect()
-      afterLocal()
-    })
+    void ready.catch(() => undefined).then(afterLocal)
 
     return () => {
       cancelled = true
@@ -198,7 +192,9 @@ export function useCollabSession(docId: string): CollabSession | null {
 
 /**
  * 옛 이름(스키마 번호 없는) 사본의 내용. 없으면 `null`. 본 문서에 옛 이름으로 사본을 물리면 새 칩이 옛 사본에
- * 쓰여 옛 탭이 읽고 지운다. 그래서 임시 문서에 따로 읽어 내용만 넘기고, 옛 사본은 그대로 둔다.
+ * 쓰여 옛 탭이 읽고 지운다. 그래서 임시 문서에 따로 읽어 내용만 넘기고, 옛 사본의 내용은 건드리지 않는다
+ * (여는 것만으로 y-indexeddb 가 빈 상태 레코드 하나를 붙인다). y-indexeddb 는 열기에 실패하면 끝났다는
+ * 신호를 영영 안 내므로, 제한 시간 안에 못 읽으면 `null` 이다.
  * ponytail: 전원이 새 번들로 넘어간 뒤 이 합치기와 옛 사본을 걷는다.
  */
 export async function readLegacyCache(docId: string): Promise<Uint8Array | null> {
@@ -206,13 +202,17 @@ export async function readLegacyCache(docId: string): Promise<Uint8Array | null>
   if (!(await hasDocCache(name))) return null
   const tmp = new Y.Doc({ gc: false })
   const old = new IndexeddbPersistence(name, tmp)
+  let timer: number | undefined
+  const timeout = new Promise<null>((resolve) => {
+    timer = window.setTimeout(() => resolve(null), LIST_TIMEOUT_MS)
+  })
   try {
-    await old.whenSynced
-    return Y.encodeStateAsUpdate(tmp)
+    return await Promise.race([old.whenSynced.then(() => Y.encodeStateAsUpdate(tmp)), timeout])
   } catch {
     return null
   } finally {
-    void old.destroy()
+    window.clearTimeout(timer)
+    old.destroy().catch(() => undefined)
     tmp.destroy()
   }
 }
