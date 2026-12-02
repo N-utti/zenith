@@ -32,6 +32,7 @@ from app.errors import ApiError
 from app.models import (
     DOC_LIST_OPTS,
     ROLE_RANK,
+    AiDocUse,
     DocChunk,
     DocComment,
     Document,
@@ -1033,7 +1034,7 @@ async def delete_doc(
 async def _purge(db: AsyncSession, doc: Document) -> None:
     """버전·댓글·색인까지 지우고 채팅 문서 카드·파일 기록부는 참조만 푼다. 감사 기록·commit 은 호출한 쪽이.
     documents 를 참조하는 테이블이 늘면 여기와 test_hard_delete_cascades 를 같이 고친다."""
-    for model in (DocVersion, DocComment, DocChunk):
+    for model in (DocVersion, DocComment, DocChunk, AiDocUse):
         await db.execute(delete(model).where(model.doc_id == doc.id))
     await db.execute(update(Message).where(Message.doc_ref == doc.id).values(doc_ref=None))
     # 파일(README 16(h))은 오브젝트가 남으니 행도 남기고 출처만 푼다 — 자료실(#226)에서 빠진다

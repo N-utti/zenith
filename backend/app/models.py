@@ -524,6 +524,24 @@ class AiMessage(Base):
     )  # 03 에 없던 칸 — 대화 순서 (2026-10-12, README 41)
 
 
+class AiDocUse(Base):
+    """문서 안 AI 사용 기록(README 82, 03 에 없는 표) — 누가 언제 어느 문서에서 어떤 AI 기능을 썼는지와 그 결과 글.
+    목록은 그 문서를 보는 사람 모두에게, 결과 글(`question`·`result`)은 쓴 사람에게만 내준다. 문서를 영구 삭제하면
+    같이 지운다(`docs._purge`)."""
+
+    __tablename__ = "ai_doc_uses"
+    __table_args__ = (Index("idx_ai_doc_uses_doc", "doc_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    doc_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    # summarize·continue·polish·translate·table·cite·conform(문서 안 AI) · ask(AI 질문) · check(팩트체크)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    question: Mapped[str | None] = mapped_column(Text)  # ask 의 질문. 나머지는 NULL
+    result: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = created_at_col()
+
+
 class AiAttachment(Base):
     """AI 첨부(README 51, 03 에 없는 표) — 올린 사람만 쓴다. 평문은 서버가 뽑아 둔 것(최대 20만 자), 원본은 MinIO
     `ai/{user_id}/{id}/{name}`. 7일 뒤 `ai.purge_attachments_loop` 가 둘 다 지운다."""
