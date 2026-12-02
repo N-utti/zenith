@@ -328,7 +328,7 @@ export function dropSlot(
   return at < 0.25 ? 'before' : at > 0.75 && !expanded ? 'after' : 'into'
 }
 
-const MIN_ROLE_LABEL: Record<Folder['min_role'], string> = {
+export const MIN_ROLE_LABEL: Record<Folder['min_role'], string> = {
   member: '전원',
   lead: '팀장 이상',
   exec: '임원',

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { ArrowUpRight, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ArrowUpRight, Lock, Pencil, Plus, Trash2 } from 'lucide-react'
 import { askConfirm } from '@/components/ui/confirm'
 import { Button } from '@/components/ui/Button'
 import { Card, CardEmpty } from '@/components/ui/Card'
@@ -11,7 +11,12 @@ import { useToast } from '@/components/ui/ToastContext'
 import { useDeleteProject, useProjects } from '@/features/projects/api'
 import { ProjectFormModal } from '@/features/projects/ProjectForms'
 import { ProjectProgress } from '@/features/projects/ProjectProgress'
-import { deleteProjectConfirm, personName, type Project } from '@/features/projects/types'
+import {
+  deleteProjectConfirm,
+  personName,
+  projectAccessLabel,
+  type Project,
+} from '@/features/projects/types'
 import { ApiError } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import { useContextMenuAt } from '@/lib/useContextMenuAt'
@@ -92,6 +97,7 @@ function ProjectCard({
 }) {
   const navigate = useNavigate()
   const menu = useContextMenuAt()
+  const access = projectAccessLabel(project)
   return (
     <li>
       <Link
@@ -104,7 +110,14 @@ function ProjectCard({
           menu.at && 'bg-surface-hover',
         )}
       >
-        <h2 className="text-fg text-sm font-semibold break-words">{project.name}</h2>
+        <h2 className="text-fg flex items-center gap-1.5 text-sm font-semibold break-words">
+          <span className="min-w-0">{project.name}</span>
+          {access && (
+            <Lock role="img" aria-label={access} className="text-subtle size-3.5 shrink-0">
+              <title>{access}</title>
+            </Lock>
+          )}
+        </h2>
         {project.description && (
           <p className="text-muted line-clamp-2 text-xs break-words">{project.description}</p>
         )}

@@ -1,6 +1,6 @@
 import { useState, type DragEvent } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { Lock, Pencil, Plus, Trash2 } from 'lucide-react'
 import { askConfirm } from '@/components/ui/confirm'
 import { BackLink } from '@/components/ui/BackLink'
 import { Badge } from '@/components/ui/Badge'
@@ -25,6 +25,7 @@ import {
   deleteProjectConfirm,
   deleteTaskConfirm,
   personName,
+  projectAccessLabel,
   TASK_STAGES,
   type Task,
   type TaskStage,
@@ -90,13 +91,14 @@ export function ProjectBoardPage() {
         <BackLink to="/projects">협업 공간</BackLink>
         <p className="text-danger py-8 text-center text-sm">
           {project.error instanceof ApiError && project.error.status === 404
-            ? '없거나 삭제된 프로젝트입니다.'
+            ? '프로젝트가 없거나 볼 수 없습니다.'
             : '프로젝트를 불러오지 못했습니다.'}
         </p>
       </>
     )
   }
   const data = project.data
+  const access = projectAccessLabel(data)
 
   const onDelete = async () => {
     if (!(await askConfirm(deleteProjectConfirm(data)))) return
@@ -132,8 +134,15 @@ export function ProjectBoardPage() {
           </>
         }
       />
-      <div className="mb-4 max-w-sm">
-        <ProjectProgress project={data} />
+      <div className="mb-4 flex max-w-sm items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <ProjectProgress project={data} />
+        </div>
+        {access && (
+          <Lock role="img" aria-label={access} className="text-subtle size-3.5 shrink-0">
+            <title>{access}</title>
+          </Lock>
+        )}
       </div>
       <Tabs
         items={VIEWS}

@@ -3331,28 +3331,32 @@ export const handlers = [
     return 'error' in result ? approvalResponse(result) : new HttpResponse(null, { status: 204 })
   }),
   http.get('/api/projects/:id/tasks', ({ params }) => {
-    if (!authenticate()) return unauthorized()
-    const result = listProjectTasks(String(params.id))
+    const user = authenticate()
+    if (!user) return unauthorized()
+    const result = listProjectTasks(user, String(params.id))
     return 'error' in result ? approvalResponse(result) : HttpResponse.json({ items: result })
   }),
   http.post('/api/projects/:id/tasks', async ({ request, params }) => {
-    if (!authenticate()) return unauthorized()
+    const user = authenticate()
+    if (!user) return unauthorized()
     const body = await readJson<Partial<TaskInput>>(request)
     if (!body) return validationError('본문이 올바르지 않습니다.')
     await delay(300)
-    return approvalResponse(createTask(String(params.id), body), 201)
+    return approvalResponse(createTask(user, String(params.id), body), 201)
   }),
   http.patch('/api/project-tasks/:id', async ({ request, params }) => {
-    if (!authenticate()) return unauthorized()
+    const user = authenticate()
+    if (!user) return unauthorized()
     const body = await readJson<Partial<TaskInput>>(request)
     if (!body) return validationError('본문이 올바르지 않습니다.')
     await delay(300)
-    return approvalResponse(updateTask(String(params.id), body))
+    return approvalResponse(updateTask(user, String(params.id), body))
   }),
   http.delete('/api/project-tasks/:id', async ({ params }) => {
-    if (!authenticate()) return unauthorized()
+    const user = authenticate()
+    if (!user) return unauthorized()
     await delay(300)
-    const result = deleteTask(String(params.id))
+    const result = deleteTask(user, String(params.id))
     return 'error' in result ? approvalResponse(result) : new HttpResponse(null, { status: 204 })
   }),
 ]

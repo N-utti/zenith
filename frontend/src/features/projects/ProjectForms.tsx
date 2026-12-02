@@ -1,14 +1,17 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { askConfirm } from '@/components/ui/confirm'
 import { Button } from '@/components/ui/Button'
+import { Checkbox, Radio } from '@/components/ui/Checkbox'
 import { Field } from '@/components/ui/Field'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
+import { Spinner } from '@/components/ui/Spinner'
 import { Textarea } from '@/components/ui/Textarea'
 import { useToast } from '@/components/ui/ToastContext'
 import { useCurrentUser } from '@/features/auth/AuthContext'
 import { FormModal } from '@/features/crm/CrmForms'
+import { PersonChips } from '@/features/people/PersonChip'
 import { useColleagues } from '@/features/people/colleagues'
 import { ApiError } from '@/lib/api'
 import {
@@ -24,6 +27,9 @@ import {
   PROJECT_DESCRIPTION_MAX,
   PROJECT_NAME_MAX,
   deleteTaskConfirm,
+  projectAccessLabel,
+  projectInput,
+  projectPatch,
   TASK_NOTE_MAX,
   TASK_PRIORITIES,
   TASK_STAGES,
@@ -40,23 +46,66 @@ const errorText = (err: unknown, fallback: string) =>
 const STAGE_OPTIONS = TASK_STAGES.map((s) => ({ value: s.key, label: s.label }))
 const PRIORITY_OPTIONS = TASK_PRIORITIES.map((p) => ({ value: p.key, label: p.label }))
 
-/** 프로젝트를 만들거나(`project` 없음) 이름·설명을 고친다. 만들면 그 보드로 간다. */
+const ROLE_CHOICES: { value: Project['min_role']; label: string }[] = [
+  { value: 'member', label: '전원' },
+  { value: 'lead', label: '팀장 이상' },
+  { value: 'exec', label: '임원만' },
+]
+
+/**
+ * 프로젝트를 만들거나(`project` 없음) 이름·설명·열람 범위를 고친다. 만들면 그 보드로 간다.
+ * 열람 범위(백엔드 README 85)는 만들 때는 누구나, 고칠 때는 `can_delete`(만든 사람·임원)만 바꾼다.
+ */
 export function ProjectFormModal({ project, onClose }: { project?: Project; onClose: () => void }) {
   const navigate = useNavigate()
   const toast = useToast()
   const create = useCreateProject()
   const update = useUpdateProject()
+  const me = useCurrentUser()
+  const { people, isPending: loadingPeople, isError: peopleFailed } = useColleagues()
   const [name, setName] = useState(project?.name ?? '')
   const [description, setDescription] = useState(project?.description ?? '')
+  const [minRole, setMinRole] = useState(project?.min_role ?? 'member')
+  const [pickedUsers, setPickedUsers] = useState(project?.allowed_users ?? [])
+  const [pickedTeams, setPickedTeams] = useState(project?.allowed_teams ?? [])
   const [error, setError] = useState<string | null>(null)
+  const radioName = useId()
+  const canEditAccess = !project || project.can_delete
+
+  // 팀 목록 API 는 없다. 명단(`/people`)의 소속에서 모으고 내 팀을 더한다(명단은 나를 빼고 준다).
+  const teams = [
+    ...new Map(
+      [me.team, ...people.map((p) => p.team)].flatMap((t) => (t ? [[t.id, t] as const] : [])),
+    ).values(),
+  ].sort((a, b) => a.name.localeCompare(b.name, 'ko'))
+  // 명단에 없는 사람(나, 비활성 계정)·팀도 지정에서 지우지 않고 그대로 둔다.
+  const unlistedUsers = loadingPeople
+    ? 0
+    : pickedUsers.filter((id) => !people.some((p) => p.id === id)).length
+  const unlistedTeams = loadingPeople
+    ? 0
+    : pickedTeams.filter((id) => !teams.some((t) => t.id === id)).length
+  const toggle = (id: string) => (prev: string[]) =>
+    prev.includes(id) ? prev.filter((each) => each !== id) : [...prev, id]
 
   const submit = () => {
     setError(null)
-    const fields = { name: name.trim(), description: description.trim() }
+    const fields = {
+      name,
+      description,
+      min_role: minRole,
+      allowed_users: pickedUsers,
+      allowed_teams: pickedTeams,
+    }
     const onError = (err: unknown) => setError(errorText(err, '저장하지 못했습니다.'))
     if (project) {
+      const patch = projectPatch(
+        project,
+        canEditAccess ? fields : { name: fields.name, description: fields.description },
+      )
+      if (Object.keys(patch).length === 0) return onClose()
       update.mutate(
-        { id: project.id, ...fields },
+        { id: project.id, ...patch },
         {
           onSuccess: () => {
             toast.success('저장했습니다.')
@@ -67,7 +116,7 @@ export function ProjectFormModal({ project, onClose }: { project?: Project; onCl
       )
       return
     }
-    create.mutate(fields, {
+    create.mutate(projectInput(fields), {
       onSuccess: (made) => {
         toast.success('프로젝트를 만들었습니다.')
         onClose()
@@ -109,6 +158,76 @@ export function ProjectFormModal({ project, onClose }: { project?: Project; onCl
           />
         )}
       </Field>
+      {!canEditAccess ? (
+        <p className="text-subtle text-xs">
+          {projectAccessLabel(project) ?? '열람: 전원'}. 열람 범위는 만든 사람과 임원만 바꿉니다.
+        </p>
+      ) : (
+        <>
+          <fieldset className="flex flex-col gap-2.5">
+            <legend className="text-fg mb-2 text-sm font-medium">열람 범위</legend>
+            {ROLE_CHOICES.map((choice) => (
+              <Radio
+                key={choice.value}
+                name={radioName}
+                checked={minRole === choice.value}
+                onChange={() => setMinRole(choice.value)}
+                label={choice.label}
+              />
+            ))}
+          </fieldset>
+          {minRole === 'member' ? (
+            <p className="text-subtle text-xs">
+              전원이 보는 프로젝트라 팀·사람을 따로 지정하지 않습니다.
+              {(pickedUsers.length > 0 || pickedTeams.length > 0) &&
+                ' 저장하면 지정한 팀·사람이 빠집니다.'}
+            </p>
+          ) : loadingPeople ? (
+            <Spinner />
+          ) : peopleFailed ? (
+            <p className="text-danger text-xs">사람 목록을 불러오지 못했습니다.</p>
+          ) : (
+            <>
+              <fieldset className="flex flex-col gap-2">
+                <legend className="text-fg mb-2 text-sm font-medium">추가로 볼 수 있는 팀</legend>
+                {teams.map((team) => (
+                  <Checkbox
+                    key={team.id}
+                    checked={pickedTeams.includes(team.id)}
+                    onChange={() => setPickedTeams(toggle(team.id))}
+                    label={team.name}
+                  />
+                ))}
+                {unlistedTeams > 0 && (
+                  <p className="text-subtle text-xs">
+                    목록에 없는 팀 {unlistedTeams}개는 그대로 둡니다.
+                  </p>
+                )}
+              </fieldset>
+              <div role="group" aria-labelledby={`${radioName}-people`}>
+                <p id={`${radioName}-people`} className="text-fg mb-2 text-sm font-medium">
+                  추가로 볼 수 있는 사람
+                </p>
+                <PersonChips
+                  people={people}
+                  picked={pickedUsers}
+                  onToggle={(id) => setPickedUsers(toggle(id))}
+                />
+                {unlistedUsers > 0 && (
+                  <p className="text-subtle mt-2 text-xs">
+                    목록에 없는 {unlistedUsers}명(나, 비활성 계정)은 그대로 둡니다.
+                  </p>
+                )}
+              </div>
+            </>
+          )}
+          <p className="text-subtle text-xs leading-relaxed">
+            만든 사람과 임원은 범위와 상관없이 항상 봅니다
+            {(!project || project.created_by.id === me.id) && '(임원만으로 걸어도 나는 봅니다)'}.
+            범위는 만든 사람과 임원만 바꿀 수 있습니다.
+          </p>
+        </>
+      )}
     </FormModal>
   )
 }
