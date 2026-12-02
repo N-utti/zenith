@@ -1056,6 +1056,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/docs/{id}/ai-uses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 문서 안 AI 사용 기록 — 누가·언제·무엇을(최근 50건). 결과 글은 쓴 사람에게만 (README 82) */
+        get: operations["list_doc_uses_api_docs__id__ai_uses_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ai/doc-action": {
         parameters: {
             query?: never;
@@ -3334,6 +3351,33 @@ export interface components {
             locked?: boolean | null;
             /** Pinned */
             pinned?: boolean | null;
+        };
+        /** DocUseOut */
+        DocUseOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            user: components["schemas"]["app__routers__docs__Person"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Mine */
+            mine: boolean;
+            /** Question */
+            question?: string | null;
+            /** Result */
+            result?: string | null;
+        };
+        /** DocUsesOut */
+        DocUsesOut: {
+            /** Items */
+            items: components["schemas"]["DocUseOut"][];
         };
         /** DraftField */
         DraftField: {
@@ -7837,6 +7881,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_doc_uses_api_docs__id__ai_uses_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocUsesOut"];
+                };
             };
             /** @description Validation Error */
             422: {
