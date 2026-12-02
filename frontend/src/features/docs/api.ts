@@ -37,6 +37,19 @@ export function useTree() {
   })
 }
 
+/**
+ * 한 폴더(null 은 최상위) 바로 아래의 순서를 적힌 대로 정한다(`PUT /tree/order`, 백엔드 README 84).
+ * 안 적은 것은 그대로다. 누구나 바꾸고 순서는 전 직원 공통이다.
+ */
+export function useReorderTree() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: Schema<'TreeOrderIn'>) =>
+      api<void>('/tree/order', { method: 'PUT', body: JSON.stringify(input) }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: docKeys.tree }),
+  })
+}
+
 export function useCreateFolder() {
   const qc = useQueryClient()
   return useMutation({

@@ -73,6 +73,7 @@ import {
   createDoc,
   createFolder,
   docTree,
+  reorderTree,
   editComment,
   findFolder,
   findVersion,
@@ -2396,6 +2397,22 @@ export const handlers = [
     // 볼 수 있는 폴더·문서만 준다(백엔드 #421). 못 보는 폴더는 그 아래까지 통째로 빠진다.
     authed((user) => HttpResponse.json(docTree(user))),
   ),
+
+  // 한 폴더 바로 아래의 순서(백엔드 README 84). 누구나 바꾼다. 하나라도 틀리면 전체 422.
+  http.put('/api/tree/order', async ({ request }) => {
+    const user = authenticate()
+    if (!user) return unauthorized()
+    const body = await readJson<{ parent_id?: unknown; folders?: unknown; docs?: unknown }>(request)
+    if (!body) return validationError('본문이 JSON 이 아닙니다.')
+    const ids = (v: unknown) =>
+      v === undefined ? [] : Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : null
+    const folders = ids(body.folders)
+    const docs = ids(body.docs)
+    if (!folders || !docs) return validationError('folders·docs 는 id 배열이어야 합니다.')
+    const parentId = typeof body.parent_id === 'string' ? body.parent_id : null
+    const error = reorderTree(user, parentId, folders, docs)
+    return error ? validationError(error) : new HttpResponse(null, { status: 204 })
+  }),
 
   http.post('/api/folders', async ({ request }) => {
     const user = authenticate()

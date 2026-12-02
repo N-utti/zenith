@@ -10,8 +10,12 @@ import {
   folderRows,
   folderSummary,
   foldersTo,
-  pinnedItems,
+  dropSlot,
   previewDocs,
+  reorderIds,
+  siblingsOf,
+  splitPinned,
+  type TreeNode,
 } from './tree'
 import type { DocSummary, DocTreeData, Folder } from './types'
 
@@ -40,6 +44,7 @@ const doc = (
   ai_source: true,
   locked: false,
   pinned_at: null,
+  sort: 0,
 })
 
 const data: DocTreeData = {
@@ -172,13 +177,38 @@ it('previewDocs: 넘치면 최근 수정순으로 자르고, 열린 문서는 �
   })
   const docs = [at('a', 1), at('b', 5), at('c', 3), at('d', 4)]
 
-  expect(previewDocs(docs, 5)).toBe(docs)
+  // 다 보이면 트리 순서(이름순) 그대로다.
+  expect(previewDocs(docs, 5).map((d) => d.id)).toEqual(['a', 'b', 'c', 'd'])
   expect(previewDocs(docs, 2).map((d) => d.id)).toEqual(['b', 'd'])
   expect(previewDocs(docs, 2, 'a').map((d) => d.id)).toEqual(['b', 'd', 'a'])
   // 이미 보이는 문서, 다른 폴더의 문서는 덧붙이지 않는다.
   expect(previewDocs(docs, 2, 'b').map((d) => d.id)).toEqual(['b', 'd'])
   expect(previewDocs(docs, 2, 'zz').map((d) => d.id)).toEqual(['b', 'd'])
-  expect(previewDocs(docs, 4)).toBe(docs)
+  expect(previewDocs(docs, 4).map((d) => d.id)).toEqual(['a', 'b', 'c', 'd'])
+
+  // 누가 순서를 정한 폴더(하나라도 sort > 0)면 넘쳐도 최근순이 아니라 트리 순서의 앞 N 개다.
+  const sorted = [{ ...docs[0], sort: 2 }, docs[1], { ...docs[2], sort: 1 }, docs[3]]
+  expect(previewDocs(sorted, 2).map((d) => d.id)).toEqual(['b', 'd'])
+  expect(previewDocs(sorted, 3, 'a').map((d) => d.id)).toEqual(['b', 'd', 'c', 'a'])
+})
+
+it('문서도 폴더처럼 sort 순, 같으면 이름순이다(0 은 손대지 않은 것이라 맨 위)', () => {
+  const tree = buildTree({
+    folders: [folder('f', null, '폴더')],
+    docs: [
+      { ...doc('a', 'f', '가'), sort: 2 },
+      { ...doc('b', 'f', '나'), sort: 1 },
+      doc('c', 'f', '하'),
+      doc('d', 'f', '다'),
+    ],
+  })
+  const f = findFolder(tree, 'f')!
+  expect(f.children.map((n) => (n.kind === 'doc' ? n.doc.id : n.folder.id))).toEqual([
+    'd',
+    'c',
+    'b',
+    'a',
+  ])
 })
 
 it('folderAccessLabel: 직접 건 제한만 설명하고, 전원 열람이면 없다', () => {
@@ -269,23 +299,91 @@ it('개인 폴더 경계: 폴더는 못 넘고, 문서는 걸린 개인 폴더�
   expect(canDrop({ kind: 'doc', id: 'd-s' }, 'q-2', priv, me)).toBe(false)
 })
 
-it('pinnedItems 는 고정된 폴더·문서만 고정한 순(오래된 것 먼저)으로 준다', () => {
+const idOf = (n: TreeNode) => (n.kind === 'doc' ? n.doc.id : n.folder.id)
+
+it('splitPinned: 고정한 것은 깊어도 본 목록에서 빠지고 묶음에 고정한 순으로 나온다', () => {
   const at = (iso: string) => ({ pinned_at: iso })
-  const pinned: DocTreeData = {
+  const tree = buildTree({
     folders: [
-      { ...folder('f-1', null, '위키'), ...at('2026-12-02T00:00:00Z') },
-      folder('f-2', null, '팀'),
+      folder('f-1', null, '위키'),
+      { ...folder('f-2', 'f-1', '깊은 폴더'), ...at('2026-12-02T00:00:00Z') },
+      folder('f-3', 'f-2', '그 아래'),
+      folder('f-4', null, '팀'),
     ],
     docs: [
       { ...doc('d-1', 'f-1', '규칙'), ...at('2026-12-03T00:00:00Z') },
-      { ...doc('d-2', 'f-1', '안내'), ...at('2026-12-01T00:00:00+09:00') },
-      // 휴지통 문서는 고정돼 있어도 빠진다.
-      { ...doc('d-3', 'f-1', '지운 것', '2026-12-04T00:00:00Z'), ...at('2026-11-01T00:00:00Z') },
-      doc('d-4', 'f-1', '보통'),
+      // 고정 폴더 안의 고정 문서는 하위에서 빠지고 묶음에 따로 나온다.
+      { ...doc('d-2', 'f-3', '안내'), ...at('2026-12-01T00:00:00+09:00') },
+      doc('d-3', 'f-3', '보통'),
+      // 휴지통 문서는 고정돼 있어도 트리에 없다.
+      { ...doc('d-4', 'f-1', '지운 것', '2026-12-04T00:00:00Z'), ...at('2026-11-01T00:00:00Z') },
     ],
-  }
-  expect(
-    pinnedItems(pinned).map((item) => (item.kind === 'doc' ? item.doc.id : item.folder.id)),
-  ).toEqual(['d-2', 'f-1', 'd-1'])
-  expect(pinnedItems({ folders: [], docs: [] })).toEqual([])
+  })
+  const view = splitPinned(tree)
+  expect(view.pinned.map(idOf)).toEqual(['d-2', 'f-2', 'd-1'])
+  // 본 목록: 위키 안에 고정한 폴더·문서가 없다. 팀은 그대로.
+  expect(view.main.map(idOf)).toEqual(['f-1', 'f-4'])
+  expect(findFolder(view.main, 'f-1')!.children).toEqual([])
+  // 고정 폴더는 하위 트리를 데리고 간다. 그 안의 고정 문서만 빠진다.
+  expect(findFolder(view.pinned, 'f-3')!.children.map(idOf)).toEqual(['d-3'])
+  // 전체 트리(다른 화면이 쓰는 것)는 그대로다.
+  expect(findFolder(tree, 'f-3')!.children.map(idOf)).toEqual(['d-3', 'd-2'])
+  expect(splitPinned([])).toEqual({ pinned: [], main: [] })
+})
+
+it('siblingsOf·reorderIds: 사이드바에 보이는 같은 부모·같은 종류 안에서만 옮긴다', () => {
+  const view = splitPinned(
+    buildTree({
+      folders: [
+        folder('f-1', null, '가', 1),
+        folder('f-2', null, '나', 2),
+        { ...folder('f-3', null, '다', 3), pinned_at: '2026-12-01T00:00:00Z' },
+        folder('f-4', 'f-3', '하위 1'),
+        folder('f-5', 'f-3', '하위 2'),
+      ],
+      docs: [
+        doc('d-1', 'f-1', '갑'),
+        doc('d-2', 'f-1', '을'),
+        { ...doc('d-3', 'f-1', '병'), pinned_at: '2026-12-02T00:00:00Z' },
+        doc('d-4', 'f-2', '정'),
+      ],
+    }),
+  )
+  // 최상위 폴더: 고정된 f-3 은 빠진다.
+  expect(siblingsOf(view, { kind: 'folder', id: 'f-2' }, 5)).toEqual({
+    parentId: null,
+    ids: ['f-1', 'f-2'],
+  })
+  // 고정 폴더 안의 형제는 평소처럼.
+  expect(siblingsOf(view, { kind: 'folder', id: 'f-5' }, 5)).toEqual({
+    parentId: 'f-3',
+    ids: ['f-4', 'f-5'],
+  })
+  // 문서: 고정된 d-3 은 안 적는다.
+  expect(siblingsOf(view, { kind: 'doc', id: 'd-2' }, 5)).toEqual({
+    parentId: 'f-1',
+    ids: ['d-1', 'd-2'],
+  })
+  // 고정 묶음 맨 위 줄끼리는 순서를 바꾸지 않는다.
+  expect(siblingsOf(view, { kind: 'folder', id: 'f-3' }, 5)).toBeNull()
+  expect(siblingsOf(view, { kind: 'doc', id: 'd-3' }, 5)).toBeNull()
+
+  const ids = ['a', 'b', 'c', 'd']
+  expect(reorderIds(ids, 'd', 'b', false)).toEqual(['a', 'd', 'b', 'c'])
+  expect(reorderIds(ids, 'a', 'c', true)).toEqual(['b', 'c', 'a', 'd'])
+  expect(reorderIds(ids, 'a', 'd', true)).toEqual(['b', 'c', 'd', 'a']) // 맨 끝
+  expect(reorderIds(ids, 'd', 'a', false)).toEqual(['d', 'a', 'b', 'c']) // 맨 앞
+  expect(reorderIds(ids, 'b', 'b', true)).toBeNull() // 자기 자신
+  expect(reorderIds(ids, 'b', 'x', true)).toBeNull() // 다른 부모
+  expect(reorderIds(ids, 'b', 'c', false)).toBeNull() // 옮겨도 그대로
+  expect(reorderIds(ids, 'b', 'a', true)).toBeNull()
+})
+
+it('dropSlot: 문서 줄은 반으로, 폴더 줄은 위·아래 1/4 만 끼우기', () => {
+  expect(dropSlot('doc', 100, 100, 28)).toBe('before')
+  expect(dropSlot('doc', 113, 100, 28)).toBe('before')
+  expect(dropSlot('doc', 115, 100, 28)).toBe('after')
+  expect(dropSlot('folder', 105, 100, 28)).toBe('before')
+  expect(dropSlot('folder', 114, 100, 28)).toBe('into')
+  expect(dropSlot('folder', 125, 100, 28)).toBe('after')
 })
