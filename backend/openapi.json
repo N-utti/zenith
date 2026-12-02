@@ -10387,6 +10387,18 @@
             "type": "boolean",
             "title": "Locked"
           },
+          "pinned_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned At"
+          },
           "ydoc": {
             "anyOf": [
               {
@@ -10409,6 +10421,7 @@
           "deleted_at",
           "ai_source",
           "locked",
+          "pinned_at",
           "ydoc"
         ],
         "title": "DocDetail"
@@ -10484,6 +10497,18 @@
           "locked": {
             "type": "boolean",
             "title": "Locked"
+          },
+          "pinned_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned At"
           }
         },
         "type": "object",
@@ -10495,7 +10520,8 @@
           "updated_by",
           "deleted_at",
           "ai_source",
-          "locked"
+          "locked",
+          "pinned_at"
         ],
         "title": "DocOut"
       },
@@ -10547,6 +10573,17 @@
               }
             ],
             "title": "Locked"
+          },
+          "pinned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned"
           }
         },
         "type": "object",
@@ -11026,6 +11063,18 @@
               }
             ],
             "title": "Owner Id"
+          },
+          "pinned_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned At"
           }
         },
         "type": "object",
@@ -11036,7 +11085,8 @@
           "sort",
           "min_role",
           "allowed_users",
-          "owner_id"
+          "owner_id",
+          "pinned_at"
         ],
         "title": "FolderOut"
       },
@@ -11109,6 +11159,17 @@
               }
             ],
             "title": "Allowed Users"
+          },
+          "pinned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned"
           }
         },
         "type": "object",
