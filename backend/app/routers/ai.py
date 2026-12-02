@@ -889,6 +889,8 @@ async def _turns(
         str
     ] = frozenset(),  # 열람 도구 이름(README 56) — /ai/chat 은 전부, 채팅 /ai 는 CHANNEL_SAFE
     data_via: str = "ai",  # 열람 도구 감사용 경로 이름
+    data_channel: uuid.UUID
+    | None = None,  # 채팅 /ai 가 답을 올릴 방 — 자료실·파일 읽기를 그 방으로 묶는다
 ) -> AsyncIterator[tuple[str, str]]:
     """도구 라운드(README 42) — 모델 턴을 받고, search_knowledge 호출을 질문자 권한으로 실행해 결과를 되돌리기를
     최대 MAX_TOOL_ROUNDS 번. 글 토큰은 `parts` 에 쌓고 ('token', 글)·('status', 글) 로 흘린다. `/ai/chat`(SSE)과
@@ -986,7 +988,13 @@ async def _turns(
                         makes_left -= 1
             elif is_data:
                 result = await data_tools.run(
-                    user, call.name, call.input, budget=read_budget, via=data_via, acl_user=doc_user
+                    user,
+                    call.name,
+                    call.input,
+                    budget=read_budget,
+                    via=data_via,
+                    acl_user=doc_user,
+                    channel_id=data_channel,
                 )
                 if not result.get("is_error"):
                     read_budget -= len(str(result["content"]))  # 전문 읽기와 같은 예산(보안 리뷰)

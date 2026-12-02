@@ -375,6 +375,7 @@ async def reply(
                     # 답은 채널 전원이 본다 — 문서·규정·파일 본문의 열람 판정은 봇(등급 member·사람 지정 없음)으로
                     acl_user=bot,
                     data_via="chat_command",
+                    data_channel=channel_id,
                 ):
                     if kind == "status":
                         last_round.clear()

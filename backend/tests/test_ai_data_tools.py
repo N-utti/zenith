@@ -208,6 +208,25 @@ async def test_archive_and_read_file_follow_download_rules(
     assert {"path": "ai.read_file", "reason": "member", "via": "test"} in await _denials(
         app_db, users.member.id
     )
+    # 채팅 /ai(channel_id) — 답이 그 방 전원에게 보인다. 질문자(팀장)가 멤버인 다른 방(비공개)의 첨부는 목록에도 안 나오고
+    # 읽지도 못한다(보안 점검 2026-12-02). 그 방의 첨부는 그대로 읽는다
+    out = await data_tools.run(
+        users.lead, "archive", {}, budget=50_000, via="test", channel_id=general.id
+    )
+    assert "회의록.txt" in out["content"] and "연봉.txt" not in out["content"]
+    out = await data_tools.run(
+        users.lead, "read_file", {"url": sec_url}, budget=50_000, via="test", channel_id=general.id
+    )
+    assert out["is_error"] is True and "비밀" not in out["content"]
+    assert {
+        "path": "ai.read_file",
+        "reason": "other_channel",
+        "via": "test",
+    } in await _denials(app_db, users.lead.id)
+    out = await data_tools.run(
+        users.lead, "read_file", {"url": gen_url}, budget=50_000, via="test", channel_id=general.id
+    )
+    assert "is_error" not in out and "매매가 115억" in out["content"]
     out = await data_tools.run(
         users.member,
         "read_file",
@@ -273,6 +292,36 @@ async def test_archive_and_read_file_follow_download_rules(
         users.member, "read_file", {"url": f"/api/files/{sf.id}\n"}, budget=50_000, via="test"
     )
     assert out["is_error"] is True  # fullmatch — 끝의 줄바꿈도 거절
+    # 채팅 /ai 의 자료실 — 문서 파일은 봇(acl_user) 기준이다. 질문자(팀장)만 보는 등급 폴더의 파일명·문서 제목이 방에 안 나간다
+    locked = Folder(ws_id=ws.id, parent_id=None, title="팀장 전용", min_role="lead")
+    app_db.add(locked)
+    await app_db.flush()
+    hidden = Document(folder_id=locked.id, title="인사 평가", updated_by=users.lead.id)
+    app_db.add(hidden)
+    await app_db.flush()
+    app_db.add(
+        StoredFile(
+            name="평가표.md",
+            size=5,
+            content_type="text/markdown",
+            uploader_id=users.lead.id,
+            doc_id=hidden.id,
+        )
+    )
+    await app_db.flush()
+    out = await data_tools.run(users.lead, "archive", {}, budget=50_000, via="test")
+    assert "평가표.md" in out["content"]  # 개인 대화(/ai/chat)에서는 본인 권한 그대로
+    out = await data_tools.run(
+        users.lead,
+        "archive",
+        {},
+        budget=50_000,
+        via="test",
+        acl_user=users.member,
+        channel_id=general.id,
+    )
+    assert "평가표.md" not in out["content"] and "인사 평가" not in out["content"]
+    assert "메모.md" in out["content"] and "회의록.txt" in out["content"]
 
 
 async def test_chat_offers_data_tools_but_check_does_not(
