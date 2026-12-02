@@ -392,7 +392,9 @@ async def yjs_endpoint(websocket: WebSocket, doc_id: uuid.UUID) -> None:
             return
         # 인증·열람 판정 뒤에 본다 — 로그인 안 한 쪽에는 4401 말고 아무것도 알려 주지 않는다
         if _client_schema(websocket) < COLLAB_SCHEMA_MIN:
-            log.info("yjs 거부 %s: SCHEMA %r", doc_id, websocket.query_params.get("schema"))
+            log.info(
+                "yjs 거부 %s: SCHEMA %r", doc_id, (websocket.query_params.get("schema") or "")[:20]
+            )
             await ws_reject(websocket, 4426)
             return
         room = await _open_room(doc_id)

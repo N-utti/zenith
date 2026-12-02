@@ -217,6 +217,9 @@ async def test_yjs_rejects_invisible_doc(app: FastAPI, users: Users, app_db, mon
         await login(client, "sujin@zenith.co.kr")
         async with aconnect_ws(f"https://test/api/yjs/{s.docs['sub'].id}?schema=2", client) as ws:
             await expect_close(ws, 4403)
+        # 못 보는 문서는 스키마 번호가 낮아도 4403 이 먼저다(README 86 — 4426 은 볼 수 있는 사람에게만 나간다)
+        async with aconnect_ws(f"https://test/api/yjs/{s.docs['sub'].id}", client) as ws:
+            await expect_close(ws, 4403)
     async with ws_client(app) as client:
         await login(client, "donghyun@zenith.co.kr")
         async with aconnect_ws(f"https://test/api/yjs/{s.docs['sub'].id}?schema=2", client) as ws:

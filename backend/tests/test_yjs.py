@@ -23,9 +23,9 @@ from pycrdt import (
     handle_sync_message,
     read_message,
 )
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
-from app.models import Document, Folder, Workspace
+from app.models import AuditEvent, Document, Folder, Workspace
 from app.realtime.yjs import ROOMS
 
 from .conftest import Users, csrf, login, share_session
@@ -743,6 +743,7 @@ async def test_old_schema_client_is_rejected(app: FastAPI, users: Users, app_db)
     async with ws_client(app) as client, ws_client(app) as anon:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
+        before = await app_db.scalar(select(func.count()).select_from(AuditEvent))
         base = "https://test/api/yjs/" + doc_id
         for query in ("", "?schema=1", "?schema=x", "?schema=-3", "?schema="):
             async with aconnect_ws(base + query, client) as ws:
@@ -750,6 +751,11 @@ async def test_old_schema_client_is_rejected(app: FastAPI, users: Users, app_db)
         assert ROOMS == {}
         async with aconnect_ws(base, anon) as ws:
             await expect_close(ws, 4401)
+        # 없는 문서도 옛 번호면 같은 4426 이다(문서 조회보다 앞 — 존재 여부로 갈리지 않는다)
+        async with aconnect_ws(f"https://test/api/yjs/{uuid.uuid4()}", client) as ws:
+            await expect_close(ws, 4426)
+        # 버전이 낮은 것은 권한 거부가 아니다 — 감사에 남기지 않는다
+        assert await app_db.scalar(select(func.count()).select_from(AuditEvent)) == before
         # 더 높은 번호(나중 화면)는 받는다
         async with aconnect_ws(base + "?schema=3", client) as ws:
             assert await ws.receive_bytes()
