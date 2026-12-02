@@ -3425,6 +3425,49 @@
         }
       }
     },
+    "/api/docs/{id}/ai-uses": {
+      "get": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "문서 안 AI 사용 기록 — 누가·언제·무엇을(최근 50건). 결과 글은 쓴 사람에게만 (README 82)",
+        "operationId": "list_doc_uses_api_docs__id__ai_uses_get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocUsesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ai/doc-action": {
       "post": {
         "tags": [
@@ -10588,6 +10631,78 @@
         },
         "type": "object",
         "title": "DocPatchIn"
+      },
+      "DocUseOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "user": {
+            "$ref": "#/components/schemas/app__routers__docs__Person"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "mine": {
+            "type": "boolean",
+            "title": "Mine"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "user",
+          "created_at",
+          "mine"
+        ],
+        "title": "DocUseOut"
+      },
+      "DocUsesOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DocUseOut"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "DocUsesOut"
       },
       "DraftField": {
         "properties": {

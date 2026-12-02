@@ -11,6 +11,7 @@ from sqlalchemy.engine import Engine
 
 from app import audit
 from app.models import (
+    AiDocUse,
     AuditEvent,
     Channel,
     DocChunk,
@@ -300,14 +301,19 @@ async def test_hard_delete_cascades(client: AsyncClient, users: Users, app_db) -
         doc_id=doc["id"],
     )
     app_db.add_all(
-        [msg, f, DocChunk(doc_id=doc["id"], chunk_no=0, chunk_text="t", acl_role="member")]
+        [
+            msg,
+            f,
+            DocChunk(doc_id=doc["id"], chunk_no=0, chunk_text="t", acl_role="member"),
+            AiDocUse(doc_id=doc["id"], user_id=users.exec.id, kind="summarize", result="요약"),
+        ]
     )
     await app_db.flush()
 
     assert (await client.delete(f"/api/docs/{doc['id']}", headers=csrf(client))).status_code == 204
     r = await client.delete(f"/api/docs/{doc['id']}", params={"hard": 1}, headers=csrf(client))
     assert r.status_code == 204
-    for model in (DocVersion, DocComment, DocChunk):
+    for model in (DocVersion, DocComment, DocChunk, AiDocUse):
         rows = (await app_db.execute(select(model).where(model.doc_id == doc["id"]))).all()
         assert rows == [], model.__tablename__
     await app_db.refresh(msg)

@@ -47,10 +47,19 @@ from app.config import settings
 from app.db import get_db, session_scope
 from app.deps import current_user
 from app.errors import ApiError
-from app.models import AiAttachment, AiFeedback, AiMessage, AiSession, Document, Folder, User
+from app.models import (
+    AiAttachment,
+    AiDocUse,
+    AiFeedback,
+    AiMessage,
+    AiSession,
+    Document,
+    Folder,
+    User,
+)
 from app.realtime import yjs
 from app.routers.approvals import KST
-from app.routers.docs import _get_doc
+from app.routers.docs import Person, _get_doc
 from app.routers.search import Hit, find_hits
 
 log = logging.getLogger("zenith.ai")
@@ -1241,6 +1250,10 @@ async def chat(
                 )
                 s.add(answer)
                 await s.commit()
+            # 문서의 「AI 질문」 — 그 문서의 기록에 남긴다(README 82). done 보다 먼저: 화면은 done 을 받자마자 기록 목록을
+            # 다시 받으므로, 뒤에 남기면 방금 기록이 빠진 목록을 받는다(프론트 리뷰). INSERT 한 번이라 답을 붙잡지 않는다
+            if scope_doc is not None:
+                await _record_doc_use(scope_doc, user.id, "ask", answer_text, body.message)
             job.push("citations", [c.model_dump(mode="json") for c in citations])
             job.push("done", {"message_id": str(answer.id), "session_id": str(session_id)})
         except LLMError as e:
@@ -1546,6 +1559,83 @@ GROUNDED_PROMPTS = {
 }
 
 
+# ── 문서 안 AI 사용 기록(README 82) ───────────────────────────────────────────────────────────
+
+DOC_USE_RESULT_MAX = 50_000  # 결과 글 한 건의 저장 상한(글자) — 넘는 뒤는 버린다
+DOC_USES_MAX = 50  # 목록 한 번에 주는 건수(최근 것부터)
+
+
+async def _record_doc_use(
+    doc_id: uuid.UUID, user_id: uuid.UUID, kind: str, result: str, question: str | None = None
+) -> None:
+    """AI 를 쓴 흔적을 남긴다. 답은 이미 만들어졌으니, 기록이 실패해도(문서가 그사이 지워짐 등) 답은 그대로 내준다."""
+    try:
+        async with session_scope() as s:
+            s.add(
+                AiDocUse(
+                    doc_id=doc_id,
+                    user_id=user_id,
+                    kind=kind,
+                    question=question[:DOC_USE_RESULT_MAX] if question else None,
+                    # 각주 표식 [[n]] 은 벗긴다 — 짝이 되는 근거 카드를 저장하지 않아 번호만 남는다(리뷰)
+                    result=_CITE_RE.sub("", result)[:DOC_USE_RESULT_MAX],
+                    created_at=datetime.now(UTC),  # DB now() 가 아니라 앱 시각(목록 순서)
+                )
+            )
+            await s.commit()
+    except Exception:  # noqa: BLE001
+        log.exception("AI 사용 기록 실패 doc=%s kind=%s", doc_id, kind)
+
+
+class DocUseOut(BaseModel):
+    id: uuid.UUID
+    # summarize·continue·polish·translate·table·cite·conform · ask(AI 질문) · check(팩트체크)
+    kind: str
+    user: Person
+    created_at: datetime
+    mine: bool
+    # 결과 글은 쓴 사람에게만(남에게는 null) — AI 는 쓴 사람의 권한으로 자료를 찾아, 결과에 남이 못 보는 내용이 섞일 수 있다
+    question: str | None = None
+    result: str | None = None
+
+
+class DocUsesOut(BaseModel):
+    items: list[DocUseOut]
+
+
+@router.get(
+    "/docs/{id}/ai-uses",
+    response_model=DocUsesOut,
+    summary="문서 안 AI 사용 기록 — 누가·언제·무엇을(최근 50건). 결과 글은 쓴 사람에게만 (README 82)",
+)
+async def list_doc_uses(
+    id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+) -> DocUsesOut:
+    await _get_doc(db, id, user=user)  # 문서를 볼 수 있는 사람만(403·404 는 문서와 같다)
+    rows = await db.execute(
+        select(AiDocUse, User)
+        .join(User, User.id == AiDocUse.user_id)
+        .where(AiDocUse.doc_id == id)
+        .order_by(AiDocUse.created_at.desc(), AiDocUse.id.desc())
+        .limit(DOC_USES_MAX)
+    )
+    # ponytail: 내 결과 글을 목록에 통째로 싣는다(건당 5만 자 상한 × 50). 무거워지면 결과만 받는 경로를 따로
+    return DocUsesOut(
+        items=[
+            DocUseOut(
+                id=use.id,
+                kind=use.kind,
+                user=Person.model_validate(who),
+                created_at=use.created_at,
+                mine=use.user_id == user.id,
+                question=use.question if use.user_id == user.id else None,
+                result=use.result if use.user_id == user.id else None,
+            )
+            for use, who in rows.tuples()
+        ]
+    )
+
+
 class DocActionIn(BaseModel):
     doc_id: uuid.UUID
     # ponytail: 받기만 한다 — 프론트가 보내지 않고(블록 id 는 댓글 단 블록에만 있다) 서버는 문서 전체를 본다.
@@ -1574,6 +1664,8 @@ async def doc_action(
     # 문서는 폴더 열람 권한(README 57)을 따른다 — 있는지와 휴지통만 본다. 본문은 /yjs 릴레이가 저장한 평문.
     doc = await _get_doc(db, body.doc_id, body=True, user=user)
     title, text = doc.title, doc.text_cache or ""
+    # 아래 rollback 이 ORM 객체를 만료시킨다 — 기록(README 82)에 쓸 값은 먼저 꺼낸다
+    user_id = user.id
     if body.action in GROUNDED_PROMPTS:
         # 근거 경로(README 48): 규정 전문·검색 도구와 함께, 결과의 [[n]] 을 카드로. 상한·시간·스로틀은 팩트체커와 같다.
         await check_throttle(
@@ -1611,6 +1703,7 @@ async def doc_action(
         citations = _cited(draft, sources)
         # 표지 무력화로 바뀐 글자(［·〈·제로폭 공백)를 되돌린다 — 적용하면 원문 글자가 조용히 바뀌지 않게. 모델이 단 [[n]] 은 반각
         draft = draft.replace("［", "[").replace("〈", "《").replace("<​", "<")
+        await _record_doc_use(body.doc_id, user_id, body.action, draft)
         return {"draft": draft, "citations": citations}
     # LLM 을 기다리는 동안(최대 AI_TIMEOUT_S) 커넥션을 쥐고 있지 않는다. 이 뒤로는 DB 를 건드리지 않는다
     # (rollback 은 ORM 객체를 만료시키므로 위에서 값을 꺼내 둔다).
@@ -1630,7 +1723,9 @@ async def doc_action(
         f"동작: {DOC_ACTION_PROMPTS[body.action]}\n\n"
         f"<문서 제목>{_untag(title)}</문서 제목>\n<문서 본문>\n{_untag(text)}\n</문서 본문>"
     )
-    return {"draft": await _complete(provider, system, prompt), "citations": []}
+    draft = await _complete(provider, system, prompt)
+    await _record_doc_use(body.doc_id, user_id, body.action, draft)
+    return {"draft": draft, "citations": []}
 
 
 TEMPLATE_PROMPTS = {
@@ -1982,6 +2077,10 @@ class CheckOut(BaseModel):
     claims: list[Claim]
 
 
+# 기록(README 82)에 적는 판정 이름 — 화면의 배지 문구와 같다
+CHECK_VERDICT_LABEL = {"match": "일치", "mismatch": "불일치", "unverified": "확인 불가"}
+
+
 def _json_array(answer: str) -> list | None:
     """글 어딘가의 JSON 배열 — `[` 마다 raw_decode 를 시도해 dict 목록(또는 빈 목록)으로 풀리는 **마지막** 것.
     도구 앞에 쓴 설명문의 「[3]」 이나 JSON 뒤에 새어 나온 「[[3]]」 에 깨지지 않는다(코드 리뷰)."""
@@ -2142,11 +2241,20 @@ async def check(
         exclude_doc=body.doc_id,  # 자기 문서는 근거가 아니다(#410). 규정 폴더 안 문서면 규정 블록엔 남는다(ponytail)
     )
     try:
-        return CheckOut(
+        out = CheckOut(
             claims=_parse_claims(answer, sources, text, web_seen=web_seen if body.web else None)
         )
     except LLMError as e:  # AI_FORMAT — 공급자 실패와 같은 503
         raise ApiError(503, e.code, e.detail) from e
+    if body.doc_id is not None:  # 문서에서 부른 검사만 그 문서의 기록에 남긴다(README 82)
+        lines = [
+            f"[{CHECK_VERDICT_LABEL[c.verdict]}] {c.claim}" + (f" ({c.note})" if c.note else "")
+            for c in out.claims
+        ]
+        await _record_doc_use(
+            body.doc_id, user.id, "check", "\n".join(lines) or "검사할 주장을 찾지 못했습니다."
+        )
+    return out
 
 
 async def _grounded(
