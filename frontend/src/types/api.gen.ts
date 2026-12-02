@@ -3281,6 +3281,8 @@ export interface components {
             ai_source: boolean;
             /** Locked */
             locked: boolean;
+            /** Pinned At */
+            pinned_at: string | null;
             /** Ydoc */
             ydoc: string | null;
         };
@@ -3317,6 +3319,8 @@ export interface components {
             ai_source: boolean;
             /** Locked */
             locked: boolean;
+            /** Pinned At */
+            pinned_at: string | null;
         };
         /** DocPatchIn */
         DocPatchIn: {
@@ -3328,6 +3332,8 @@ export interface components {
             ai_source?: boolean | null;
             /** Locked */
             locked?: boolean | null;
+            /** Pinned */
+            pinned?: boolean | null;
         };
         /** DraftField */
         DraftField: {
@@ -3527,6 +3533,8 @@ export interface components {
             allowed_users: string[];
             /** Owner Id */
             owner_id: string | null;
+            /** Pinned At */
+            pinned_at: string | null;
         };
         /** FolderPatchIn */
         FolderPatchIn: {
@@ -3540,6 +3548,8 @@ export interface components {
             min_role?: ("member" | "lead" | "exec") | null;
             /** Allowed Users */
             allowed_users?: string[] | null;
+            /** Pinned */
+            pinned?: boolean | null;
         };
         /** ForceCloseIn */
         ForceCloseIn: {

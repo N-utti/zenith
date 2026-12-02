@@ -29,6 +29,7 @@ export const FOLDERS: Folder[] = [
     min_role: 'member',
     allowed_users: [],
     owner_id: null,
+    pinned_at: null,
   },
   {
     id: 'f-2',
@@ -38,6 +39,7 @@ export const FOLDERS: Folder[] = [
     min_role: 'member',
     allowed_users: [],
     owner_id: null,
+    pinned_at: null,
   },
   {
     id: 'f-3',
@@ -47,6 +49,8 @@ export const FOLDERS: Folder[] = [
     min_role: 'member',
     allowed_users: [],
     owner_id: null,
+    // 임원이 상단에 고정한 폴더(백엔드 README 81). 사이드바 맨 위 「고정」 묶음을 목에서 보려고 둔다.
+    pinned_at: minutesAgo(3 * 1440),
   },
   {
     id: 'f-4',
@@ -56,6 +60,7 @@ export const FOLDERS: Folder[] = [
     min_role: 'member',
     allowed_users: [],
     owner_id: null,
+    pinned_at: null,
   },
 ]
 
@@ -75,6 +80,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: minutesAgo(7 * 1440),
   },
   {
     id: 'd-1',
@@ -85,6 +91,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: null,
   },
   {
     id: 'd-2',
@@ -95,6 +102,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: null,
   },
   {
     id: 'd-3',
@@ -105,6 +113,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: null,
   },
   {
     id: 'd-4',
@@ -115,6 +124,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: null,
   },
   {
     id: 'd-5',
@@ -125,6 +135,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: null,
   },
   {
     id: 'd-6',
@@ -135,6 +146,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: null,
   },
   // 지난주들. 사이드바는 폴더마다 최근 5개만 펼친다(DocTree `PREVIEW_DOCS`). 넘치는 모양을 보려고 둔다.
   {
@@ -146,6 +158,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: null,
   },
   {
     id: 'd-8',
@@ -156,6 +169,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: null,
   },
   {
     id: 'd-9',
@@ -166,6 +180,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: null,
   },
   {
     id: 'd-10',
@@ -176,6 +191,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: null,
   },
   {
     id: 'd-11',
@@ -186,6 +202,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: false,
+    pinned_at: null,
   },
   // 임원이 잠근 문서(백엔드 #619). 읽기·댓글만 되는 화면을 목에서 보려고 둔다.
   {
@@ -197,6 +214,7 @@ export const DOCS: DocSummary[] = [
     deleted_at: null,
     ai_source: true,
     locked: true,
+    pinned_at: null,
   },
 ]
 
@@ -441,6 +459,7 @@ export function createFolder(input: {
     min_role: 'member',
     allowed_users: input.allowed_users ?? [],
     owner_id: input.owner_id ?? null,
+    pinned_at: null,
   }
   FOLDERS.push(folder)
   return folder
@@ -454,9 +473,13 @@ export function updateFolder(
     sort?: number
     min_role?: Folder['min_role']
     allowed_users?: string[]
+    pinned?: boolean
   },
 ): Folder {
   if (input.title !== undefined) folder.title = input.title
+  // 이미 고정된 것을 또 고정해도 시각은 그대로다(백엔드 README 81).
+  if (input.pinned !== undefined)
+    folder.pinned_at = input.pinned ? (folder.pinned_at ?? new Date().toISOString()) : null
   if (input.min_role !== undefined) folder.min_role = input.min_role
   // 서버는 문자열 순으로 정렬해 준다.
   if (input.allowed_users !== undefined)
@@ -542,6 +565,7 @@ export function createDoc(
     deleted_at: null,
     ai_source: aiSource,
     locked: false,
+    pinned_at: null,
   }
   DOCS.unshift(doc)
   return doc
@@ -551,10 +575,19 @@ export function createDoc(
 export function touchDoc(
   id: string,
   user: User,
-  input: { title?: string; folder_id?: string; ai_source?: boolean; locked?: boolean },
+  input: {
+    title?: string
+    folder_id?: string
+    ai_source?: boolean
+    locked?: boolean
+    pinned?: boolean
+  },
 ): DocSummary | undefined {
   const doc = findDoc(id)
   if (!doc) return undefined
+  // 고정도 내용 변경이 아니다. 또 고정해도 시각은 그대로다(백엔드 README 81).
+  if (input.pinned !== undefined)
+    doc.pinned_at = input.pinned ? (doc.pinned_at ?? new Date().toISOString()) : null
   // 잠금도 내용 변경이 아니다(백엔드 #619, 수정 시각을 그대로 둔다).
   if (input.locked !== undefined) doc.locked = input.locked
   // 「AI 근거로 쓰기」 스위치는 내용 변경이 아니다. 백엔드도 수정 시각과 수정한 사람을 그대로 둔다.

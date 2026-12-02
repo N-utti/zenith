@@ -344,6 +344,17 @@ const forbidden = (detail = '권한이 부족합니다.') =>
 
 /** 폴더 열람 권한(백엔드 #421)을 바꾸거나 제한 폴더를 오가는 이동. 서버 문구 그대로. */
 const ACL_EXEC_ONLY = '폴더 열람 권한은 임원만 바꿀 수 있습니다.'
+
+/** 폴더·문서 상단 고정(백엔드 README 81). 전 직원 화면에 올리는 일이라 임원만. 서버 문구 그대로. */
+const PIN_EXEC_ONLY = '상단 고정은 임원만 바꿀 수 있습니다.'
+
+/** PATCH 본문의 `pinned`. 없거나 null 이면 안 바꾼다(undefined). 불리언이 아니면 422 응답. */
+const readPinned = (value: unknown): boolean | undefined | Response =>
+  value === undefined || value === null
+    ? undefined
+    : typeof value === 'boolean'
+      ? value
+      : validationError('pinned 는 불리언이어야 합니다.')
 const PRIVATE_NO_GRADE = '개인 폴더 안에는 등급·사람 지정을 걸 수 없습니다.'
 /** 개인 폴더(백엔드 README 74)는 폴더 자체·경계 넘기·영구 삭제·잠금을 주인만 한다(`acl.require_private_owner`). */
 const privateOwnerOnly = (user: { id: string }, owner: string | null | undefined) =>
@@ -2399,11 +2410,15 @@ export const handlers = [
       sort?: unknown
       min_role?: unknown
       allowed_users?: unknown
+      pinned?: unknown
     }>(request)
     if (!body) return validationError('본문이 JSON 이 아닙니다.')
     // 개인 폴더 자체(이름·정렬·볼 사람)는 주인만. 주인의 「볼 사람」은 임원이 아니어도 된다(백엔드 README 74).
     const notOwner = privateOwnerOnly(user, folder.owner_id)
     if (notOwner) return notOwner
+    const pinned = readPinned(body.pinned)
+    if (pinned instanceof Response) return pinned
+    if (pinned !== undefined && user.role !== 'exec') return forbidden(PIN_EXEC_ONLY)
     const ownPrivate = !!folder.owner_id
     // 열람 권한 칸은 값이 지금과 같아도 보내기만 하면 임원만 된다(이름 바꾸기는 `title` 만 보낸다).
     const grading = body.min_role !== undefined || (body.allowed_users !== undefined && !ownPrivate)
@@ -2460,6 +2475,7 @@ export const handlers = [
         sort: typeof body.sort === 'number' ? body.sort : undefined,
         min_role: acl.min_role,
         allowed_users: acl.allowed_users,
+        pinned,
       }),
     )
   }),
@@ -2661,8 +2677,11 @@ export const handlers = [
       folder_id?: unknown
       ai_source?: unknown
       locked?: unknown
+      pinned?: unknown
     }>(request)
     if (!body) return validationError('본문이 JSON 이 아닙니다.')
+    const pinned = readPinned(body.pinned)
+    if (pinned instanceof Response) return pinned
     for (const key of ['title', 'folder_id', 'ai_source', 'locked'] as const) {
       if (body[key] === null) return validationError(`${key} 는 null 일 수 없습니다.`)
     }
@@ -2686,6 +2705,8 @@ export const handlers = [
         )
       }
     }
+    // 고정은 임원만. 내용 변경이 아니라 잠긴 문서도 된다(백엔드 README 81).
+    if (pinned !== undefined && user.role !== 'exec') return forbidden(PIN_EXEC_ONLY)
     const others = (['title', 'folder_id', 'ai_source'] as const).some((k) => k in body)
     if (others && alive.locked) return docLocked()
     if (body.folder_id !== undefined) {
@@ -2708,6 +2729,7 @@ export const handlers = [
       folder_id: typeof body.folder_id === 'string' ? body.folder_id : undefined,
       ai_source: typeof body.ai_source === 'boolean' ? body.ai_source : undefined,
       locked: typeof body.locked === 'boolean' ? body.locked : undefined,
+      pinned,
     })
     return doc ? HttpResponse.json(doc) : notFound()
   }),
