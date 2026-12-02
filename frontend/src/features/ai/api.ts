@@ -5,7 +5,7 @@ import { markOnboarding } from '@/features/home/onboarding'
 import { uuid } from '@/lib/uuid'
 import type { Schema } from '@/types'
 import { aiThread, type ThreadStore } from './store'
-import type { AiAttachment, AiEditResult, AiMessage, Citation } from './types'
+import type { AiAttachment, AiEditResult, AiMessage, Citation, SentFile } from './types'
 
 /**
  * 04 §8 `POST /ai/feedback {message_id, value: 1|-1}`. 응답은 204(백엔드 #317).
@@ -63,6 +63,7 @@ function fromServer(m: SessionDetail['messages'][number]): AiMessage {
     serverId: m.role === 'assistant' ? m.id : undefined,
     role: m.role,
     body: m.body,
+    attachments: m.attachments ?? undefined,
     citations: m.citations ?? undefined,
     createdAt: m.created_at,
   }
@@ -252,8 +253,8 @@ export function useAsk(store: ThreadStore = aiThread) {
       scope: string | null
       /** 본문 전체를 근거로 넣을 문서 id(백엔드 #394). 폴더 범위와 같이 보낼 수 있다. */
       docs?: string[]
-      /** `uploadAiAttachment` 로 올린 첨부 id(백엔드 #396). */
-      attachments?: string[]
+      /** `uploadAiAttachment` 로 올린 첨부(백엔드 #396). 서버에는 id 만 간다. 이름은 내 말풍선에 그린다. */
+      attachments?: SentFile[]
       resend?: boolean
     }) => {
       if (!resend) {
@@ -273,7 +274,7 @@ export function useAsk(store: ThreadStore = aiThread) {
         message: prompt,
         scope,
         docs,
-        attachments,
+        attachments: attachments.map((file) => file.id),
       }
       store.setBusy(true)
       try {
@@ -304,7 +305,11 @@ export function useAsk(store: ThreadStore = aiThread) {
  * 이어 받다 실패하면 다시 읽어 서버에 남은 대로 그리고 실패로 알린다.
  * 이 탭이 이미 받는 중이면 하지 않는다. 받는 루프가 스토어를 채우고 있다.
  */
-export async function restoreThread(store: ThreadStore = aiThread) {
+export async function restoreThread(
+  store: ThreadStore = aiThread,
+  /** 대화를 읽은 직후에 한 번. 진행 중인 질문까지 붙은 메시지들을 받는다. */
+  onLoaded?: (messages: AiMessage[]) => void,
+) {
   if (store.getThread().busy) return
   const turn = turnOf(store)
   const load = async () => {
@@ -317,12 +322,28 @@ export async function restoreThread(store: ThreadStore = aiThread) {
       throw error
     }
   }
+  // 이어 받기는 답이 끝날 때까지(수십 초) 걸린다. 읽은 대화는 그 전에 알린다. 못 읽었어도 알린다(빈 대화).
+  const loaded = () => {
+    if (live(turn)) onLoaded?.(store.getThread().messages)
+  }
   store.setBusy(true)
   try {
-    const detail = await load()
-    if (!detail?.pending || !live(turn)) return
-    const { message, started_at } = detail.pending
-    store.appendMessage({ id: uuid(), role: 'user', body: message, createdAt: started_at })
+    const detail = await load().catch((error: unknown) => {
+      loaded()
+      throw error
+    })
+    const pending = live(turn) ? detail?.pending : null
+    if (pending)
+      store.appendMessage({
+        id: uuid(),
+        role: 'user',
+        body: pending.message,
+        attachments: pending.attachments ?? undefined,
+        createdAt: pending.started_at,
+      })
+    loaded()
+    if (!pending) return
+    const { message } = pending
     try {
       await resume(turn, uuid(), message, true)
     } catch (error) {

@@ -9,9 +9,16 @@ import { AiHistoryPanel } from '@/features/ai/AiHistoryPanel'
 import { Conversation } from '@/features/ai/Conversation'
 import { SourcesPanel } from '@/features/ai/SourcesPanel'
 import { aiSessionsKey, restoreThread, useAsk } from '@/features/ai/api'
-import { dropOnRetry, rejected } from '@/features/ai/scope'
-import type { AskState, CitationFocus } from '@/features/ai/types'
-import { patchMessage, removeMessage, resetThread, switchTo, useThread } from '@/features/ai/store'
+import { dropOnRetry, rejected, reusableFiles } from '@/features/ai/scope'
+import type { AskState, CitationFocus, SentFile } from '@/features/ai/types'
+import {
+  aiThread,
+  patchMessage,
+  removeMessage,
+  resetThread,
+  switchTo,
+  useThread,
+} from '@/features/ai/store'
 import { docKeys } from '@/features/docs/api'
 import { ApiError } from '@/lib/api'
 
@@ -43,13 +50,19 @@ export function AiPage() {
     fill(asked)
   }
 
+  // 입력창의 첨부 칩을 갈아 끼울 때마다 `n` 이 오른다. 화면을 떠났다 오면 대화가 이미 있어 처음부터 되살린다.
+  const [adopt, setAdopt] = useState(() => ({ n: 0, files: reusableFiles(messages) }))
+  const setChips = (files: SentFile[]) => setAdopt((prev) => ({ n: prev.n + 1, files }))
+
   // 새로고침 뒤나 목록에서 다른 대화를 고르면 서버에서 되읽는다. 화면을 떠났다 온 것이면 대화가 이미 있다.
   // 답을 만드는 중이었으면 이어 받는다. 실패하면 서버에 남은 대로 그려 두고 알린다.
   // 앞 대화에서 난 요청 실패(입력창 위 사유·다시 시도)도 이 대화의 것이 아니라 비운다.
   useEffect(() => {
     ask.reset()
     if (messages.length > 0) return
-    restoreThread()
+    // 되읽은 대화의 마지막 질문에 실었던 첨부를 입력창에 되살린다. 없거나 못 읽은 대화면 앞 대화의 칩이 비워진다.
+    // 답을 이어 받는 동안 붙인 칩을 지우지 않게, 이어 받기가 끝난 뒤가 아니라 읽은 직후에 한다.
+    restoreThread(aiThread, (loaded) => setChips(reusableFiles(loaded)))
       .catch((error: unknown) =>
         toast.error(error instanceof Error ? error.message : '대화를 불러오지 못했습니다.'),
       )
@@ -66,12 +79,12 @@ export function AiPage() {
   // 범위로 고른 폴더나 참고 문서를 서버가 거절하면(422, 백엔드 #372·#394) 트리가 낡은 것이다. 다시 받으면
   // 입력창이 그 폴더·문서를 잃는다(지식 소스는 전체로, 칩은 빠짐. `AiComposer`).
   // 첨부를 거절하면(백엔드 #396, 7일 지나 지워짐) 트리와 무관하다. 입력창의 첨부 칩을 비운다.
-  const [dropAttachments, setDropAttachments] = useState(0)
+  const ids = (files: SentFile[] = []) => files.map((file) => file.id)
   const send = (vars: Parameters<typeof ask.mutate>[0]) =>
     ask.mutate(vars, {
       onError: (error) => {
-        const drop = dropOnRetry(vars.scope, vars.docs ?? [], error, vars.attachments)
-        if (drop === 'attachments') setDropAttachments((n) => n + 1)
+        const drop = dropOnRetry(vars.scope, vars.docs ?? [], error, ids(vars.attachments))
+        if (drop === 'attachments') setChips([])
         else if ((vars.scope || vars.docs?.length) && rejected(error))
           void qc.invalidateQueries({ queryKey: docKeys.tree })
       },
@@ -94,7 +107,7 @@ export function AiPage() {
     let scope = question.scope ?? null
     let docs = question.docs ?? []
     let attachments = question.attachments ?? []
-    const drop = dropOnRetry(scope, docs, ask.error, attachments)
+    const drop = dropOnRetry(scope, docs, ask.error, ids(attachments))
     if (drop === 'attachments') {
       attachments = []
       patchMessage(question.id, { attachments })
@@ -178,7 +191,7 @@ export function AiPage() {
           key={seed.n}
           initialText={seed.text}
           disabled={busy}
-          dropAttachments={dropAttachments}
+          adopt={adopt}
           onSend={(prompt, scope, docs, attachments) => {
             setFocus(null)
             send({ prompt, scope, docs, attachments })

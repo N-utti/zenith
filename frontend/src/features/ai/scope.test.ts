@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { ApiError } from '@/lib/api'
-import { dropOnRetry, rejected, topFolders } from './scope'
+import { dropOnRetry, rejected, reusableFiles, topFolders } from './scope'
 
 it('topFolders 는 부모가 없는 폴더만 남긴다. 트리가 아직 없으면 빈 목록', () => {
   const folder = (id: string, parent_id: string | null) => ({
@@ -54,4 +54,25 @@ it('dropOnRetry 는 첨부 거절이면 첨부만 뺀다. 참고 문서·폴더�
   expect(dropOnRetry(null, ['d-1'], no('없는 문서입니다.'), ['a-1'])).toBe('docs')
   // 첨부만 보냈는데 문구가 바뀌었으면 첨부 탓이다. 같은 422 를 되풀이하지 않는다.
   expect(dropOnRetry(null, [], no('다른 문구'), ['a-1'])).toBe('attachments')
+})
+
+it('reusableFiles 는 마지막 내 질문의 첨부만, 7일 안의 것만 되살린다', () => {
+  const now = Date.parse('2026-12-10T00:00:00Z')
+  const file = { id: 'a-1', name: '영수증.png' }
+  const ask = (createdAt: string, attachments?: (typeof file)[]) => ({
+    id: createdAt,
+    role: 'user' as const,
+    body: '질문',
+    createdAt,
+    attachments,
+  })
+  const answer = { id: 'x', role: 'assistant' as const, body: '답', createdAt: '2026-12-09T00:00:01Z' }
+  expect(reusableFiles([ask('2026-12-09T00:00:00Z', [file]), answer], now)).toEqual([file])
+  // 마지막 질문에서 첨부를 뺐으면 그 앞 질문의 것을 되살리지 않는다.
+  expect(
+    reusableFiles([ask('2026-12-08T00:00:00Z', [file]), ask('2026-12-09T00:00:00Z')], now),
+  ).toEqual([])
+  // 7일이 지났으면 서버에 원본이 없다.
+  expect(reusableFiles([ask('2026-12-02T23:59:59Z', [file])], now)).toEqual([])
+  expect(reusableFiles([], now)).toEqual([])
 })

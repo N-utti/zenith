@@ -1133,7 +1133,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** AI 첨부 올리기 — txt·md·csv·docx·xlsx·pdf·hwpx 10MB, 평문을 뽑아 둔다(7일 보관) → {id, name, size, content_type, chars} */
+        /** AI 첨부 올리기 — txt·md·csv·docx·xlsx·pdf·hwpx·사진(png·jpg·gif·webp) 10MB, 평문을 뽑아 둔다(사진은 chars 0 — 그림으로 읽는다, 7일 보관) → {id, name, size, content_type, chars} */
         post: operations["upload_ai_attachment_api_ai_attachments_post"];
         delete?: never;
         options?: never;
@@ -4007,6 +4007,16 @@ export interface components {
             /** User Ids */
             user_ids: string[];
         };
+        /** MessageAttachment */
+        MessageAttachment: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
         /**
          * MessageOut
          * @description §4.1 `msg` 이벤트의 message 와 같은 모양.
@@ -4345,6 +4355,8 @@ export interface components {
              * Format: date-time
              */
             started_at: string;
+            /** Attachments */
+            attachments?: components["schemas"]["MessageAttachment"][] | null;
         };
         /** PersonOut */
         PersonOut: {
@@ -4674,6 +4686,8 @@ export interface components {
             role: "user" | "assistant";
             /** Body */
             body: string;
+            /** Attachments */
+            attachments?: components["schemas"]["MessageAttachment"][] | null;
             /** Citations */
             citations?: components["schemas"]["Citation"][] | null;
             /** Feedback */

@@ -137,7 +137,7 @@ test('참고 문서와 첨부를 요청에 싣고 질문 말풍선에 남긴다(
       prompt: '질문',
       scope: 'f-1',
       docs: ['d-1', 'd-2'],
-      attachments: ['a-1'],
+      attachments: [{ id: 'a-1', name: '영수증.png' }],
     })
   })
   expect(JSON.parse(stream.body)).toMatchObject({
@@ -148,7 +148,8 @@ test('참고 문서와 첨부를 요청에 싣고 질문 말풍선에 남긴다(
   expect(getThread().messages[0]).toMatchObject({
     role: 'user',
     docs: ['d-1', 'd-2'],
-    attachments: ['a-1'],
+    // 서버에는 id 만 가고, 내 말풍선은 이름까지 든다.
+    attachments: [{ id: 'a-1', name: '영수증.png' }],
   })
 
   for (let i = 0; i < 3; i++) {

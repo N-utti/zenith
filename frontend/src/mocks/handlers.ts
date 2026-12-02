@@ -208,6 +208,8 @@ const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 /** AI 질문 첨부(백엔드 #396). 서버가 읽는 형식과 올린 파일. 메모리에만 둔다. */
 const AI_ATTACH_EXTS = ['txt', 'md', 'csv', 'docx', 'xlsx', 'pdf', 'hwpx']
+/** 사진(백엔드 #698). 글자를 뽑지 않아 `chars` 가 0 이다. */
+const AI_IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp']
 const AI_ATTACHMENTS = new Map<string, { owner: string; name: string; blob: File; text: string }>()
 
 /**
@@ -222,6 +224,8 @@ const AI_SESSIONS = new Map<
 interface AiJob {
   owner: string
   message: string
+  /** 질문에 실은 첨부의 이름(백엔드 #701). 답을 만드는 동안에도 말풍선에 그린다. */
+  attachments: Schema<'MessageAttachment'>[] | null
   startedAt: string
   events: [string, unknown][]
   done: boolean
@@ -1855,15 +1859,20 @@ export const handlers = [
     if (file.size > MAX_UPLOAD_BYTES) return validationError('10MB 이하 파일만 올릴 수 있습니다.')
     if (file.size === 0) return validationError('빈 파일입니다.')
     const ext = file.name.slice(file.name.lastIndexOf('.') + 1).toLowerCase()
-    if (!AI_ATTACH_EXTS.includes(ext))
-      return validationError('지원하지 않는 파일 형식입니다(txt·md·csv·docx·xlsx·pdf·hwpx).')
+    const picture = AI_IMAGE_EXTS.includes(ext)
+    if (!picture && !AI_ATTACH_EXTS.includes(ext))
+      return validationError(
+        '지원하지 않는 파일 형식입니다(txt·md·csv·docx·xlsx·pdf·hwpx·사진 png·jpg·gif·webp).',
+      )
     // ponytail: 글자 파일만 실제로 읽는다. 문서 형식은 본문을 뽑지 않고 크기로 글자 수를 흉내 낸다.
-    const text = ['txt', 'md', 'csv'].includes(ext)
-      ? (await file.text()).trim()
-      : `${file.name} 의 본문(목). 실제 서버는 이 자리에 파일에서 뽑은 글을 넣습니다.`.repeat(
-          Math.max(1, Math.round(file.size / 2000)),
-        )
-    if (!text) return validationError('읽을 글자가 없는 파일입니다.')
+    const text = picture
+      ? ''
+      : ['txt', 'md', 'csv'].includes(ext)
+        ? (await file.text()).trim()
+        : `${file.name} 의 본문(목). 실제 서버는 이 자리에 파일에서 뽑은 글을 넣습니다.`.repeat(
+            Math.max(1, Math.round(file.size / 2000)),
+          )
+    if (!picture && !text) return validationError('읽을 글자가 없는 파일입니다.')
     const id = crypto.randomUUID()
     AI_ATTACHMENTS.set(id, { owner: user.id, name: file.name, blob: file, text })
     await delay(400)
@@ -2026,9 +2035,13 @@ export const handlers = [
       messages: [],
     }
     AI_SESSIONS.set(sessionId, saved)
+    // 질문에 실은 첨부의 이름을 남긴다(백엔드 #698). 없으면 null.
+    const sent =
+      attachIds.length > 0 ? attachIds.map((id, i) => ({ id, name: files[i]!.name })) : null
     const job: AiJob = {
       owner: user.id,
       message,
+      attachments: sent,
       startedAt,
       events: [],
       done: false,
@@ -2061,7 +2074,13 @@ export const handlers = [
         const answerId = crypto.randomUUID()
         const now = new Date().toISOString()
         saved.messages.push(
-          { id: crypto.randomUUID(), role: 'user', body: message, created_at: startedAt },
+          {
+            id: crypto.randomUUID(),
+            role: 'user',
+            body: message,
+            attachments: sent,
+            created_at: startedAt,
+          },
           {
             id: answerId,
             role: 'assistant',
@@ -2123,7 +2142,9 @@ export const handlers = [
       model: AI_MODELS[0]!.name,
       created_at: saved.createdAt,
       messages: saved.messages,
-      pending: job ? { message: job.message, started_at: job.startedAt } : null,
+      pending: job
+        ? { message: job.message, started_at: job.startedAt, attachments: job.attachments }
+        : null,
     })
   }),
 
