@@ -5,7 +5,7 @@ import { markOnboarding } from '@/features/home/onboarding'
 import { uuid } from '@/lib/uuid'
 import type { Schema } from '@/types'
 import { aiThread, type ThreadStore } from './store'
-import type { AiAttachment, AiEditResult, AiMessage, Citation } from './types'
+import type { AiAttachment, AiEditResult, AiMessage, Citation, SentFile } from './types'
 
 /**
  * 04 §8 `POST /ai/feedback {message_id, value: 1|-1}`. 응답은 204(백엔드 #317).
@@ -63,6 +63,7 @@ function fromServer(m: SessionDetail['messages'][number]): AiMessage {
     serverId: m.role === 'assistant' ? m.id : undefined,
     role: m.role,
     body: m.body,
+    attachments: m.attachments ?? undefined,
     citations: m.citations ?? undefined,
     createdAt: m.created_at,
   }
@@ -252,8 +253,8 @@ export function useAsk(store: ThreadStore = aiThread) {
       scope: string | null
       /** 본문 전체를 근거로 넣을 문서 id(백엔드 #394). 폴더 범위와 같이 보낼 수 있다. */
       docs?: string[]
-      /** `uploadAiAttachment` 로 올린 첨부 id(백엔드 #396). */
-      attachments?: string[]
+      /** `uploadAiAttachment` 로 올린 첨부(백엔드 #396). 서버에는 id 만 간다. 이름은 내 말풍선에 그린다. */
+      attachments?: SentFile[]
       resend?: boolean
     }) => {
       if (!resend) {
@@ -273,7 +274,7 @@ export function useAsk(store: ThreadStore = aiThread) {
         message: prompt,
         scope,
         docs,
-        attachments,
+        attachments: attachments.map((file) => file.id),
       }
       store.setBusy(true)
       try {

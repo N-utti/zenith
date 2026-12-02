@@ -1,5 +1,6 @@
 import { ApiError } from '@/lib/api'
 import type { DocTreeData, Folder } from '@/features/docs/types'
+import type { AiMessage, SentFile } from './types'
 
 /** 드롭다운의 "전체" 값. 서버에는 보내지 않는다(`scope: null`). 폴더 id 는 UUID 라 겹치지 않는다. */
 export const SCOPE_ALL = 'all'
@@ -31,6 +32,20 @@ export const MAX_REF_DOCS = 5
 
 /** 한 질문에 붙일 수 있는 첨부 수(백엔드 #396 `MAX_ATTACHMENTS`). 넘기면 422 다. */
 export const MAX_ATTACHMENTS = 3
+
+/** 서버가 첨부를 두는 기간(백엔드 `ATTACH_TTL_DAYS`). 지나면 그 id 는 422 다. */
+const ATTACH_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * 대화를 다시 열었을 때 입력창에 되살릴 첨부: 마지막 내 질문에 실었던 것.
+ * AI 는 대화 기록에서 글만 다시 읽는다. 이어 묻는 질문에도 실어야 같은 파일·사진을 본다.
+ * 7일이 지난 질문의 첨부는 서버에서 지워졌으니 되살리지 않는다(되살리면 다음 질문이 422 로 한 번 실패한다).
+ */
+export function reusableFiles(messages: AiMessage[], now = Date.now()): SentFile[] {
+  const last = messages.findLast((message) => message.role === 'user')
+  if (!last?.attachments || now - Date.parse(last.createdAt) >= ATTACH_TTL_MS) return []
+  return last.attachments
+}
 
 /**
  * 거절된 질문을 다시 보낼 때 뺄 것(같은 요청은 몇 번을 보내도 422 다). 폴더·참고 문서·첨부를 같이 보내면

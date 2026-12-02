@@ -3,8 +3,11 @@ import type { Schema } from '@/types'
 /** 04 §8 `GET /ai/models` 항목. Ollama 태그 모양을 유지한다(Claude 는 size 가 null). */
 export type AiModel = Schema<'ModelOut'>
 
-/** `POST /ai/attachments` 응답(백엔드 #396). `chars` 는 서버가 뽑은 평문 글자 수다. */
+/** `POST /ai/attachments` 응답(백엔드 #396). `chars` 는 서버가 뽑은 평문 글자 수다. 사진은 0 이다(그림으로 읽는다). */
 export type AiAttachment = Schema<'app__routers__ai__AttachmentOut'>
+
+/** 질문에 실은 첨부의 id 와 이름(`GET /ai/sessions/{id}` 의 `messages[].attachments`, 백엔드 #698). */
+export type SentFile = Schema<'MessageAttachment'>
 
 /** `POST /ai/attachments/{id}/edit` 응답(백엔드 #401). `result` 는 고친 새 첨부이고 원본은 그대로다. */
 export type AiEditResult = Schema<'EditOut'>
@@ -53,10 +56,11 @@ export interface AiMessage {
    */
   docs?: string[]
   /**
-   * 내 질문에만. 같이 보낸 첨부 id(백엔드 #396). 참고 문서처럼 대화에 안 남아 질문마다 실어 보낸다.
+   * 내 질문에만. 같이 보낸 첨부(백엔드 #396). 말풍선에 이름으로 그리고, 서버도 질문과 함께 남긴다(백엔드 #698).
+   * AI 는 대화 기록에서 글만 다시 읽어, 이어 묻는 질문에도 실어야 같은 파일·사진을 본다.
    * 서버가 거절하면(7일 지나 지워짐) 비우고 다시 받는다(`AiPage` 의 `retry`).
    */
-  attachments?: string[]
+  attachments?: SentFile[]
   citations?: Citation[]
   /** 스트림 도중 서버가 `event: error` 를 보냈을 때의 사유. 받은 데까지의 본문은 남긴다. */
   error?: string

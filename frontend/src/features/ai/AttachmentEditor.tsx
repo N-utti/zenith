@@ -11,13 +11,13 @@ import { ApiError } from '@/lib/api'
 import { downloadFromApi } from '@/lib/download'
 import { editAiAttachment } from './api'
 import { isFormula } from './attachEdit'
-import type { AiAttachment } from './types'
+import type { SentFile } from './types'
 
 /**
  * 첨부 칩의 「AI로 고치기」(백엔드 #401). 지시를 받아 고친 새 첨부를 만들고, 바뀐 곳을 표로 보인 뒤에야
  * 내려받게 한다. 자동으로 내려받지 않는다. 파일 안에 숨은 지시가 결과를 비틀 수 있어 사람이 먼저 본다.
  */
-export function AttachmentEditor({ file, onClose }: { file: AiAttachment; onClose: () => void }) {
+export function AttachmentEditor({ file, onClose }: { file: SentFile; onClose: () => void }) {
   const toast = useToast()
   const [instruction, setInstruction] = useState('')
   const edit = useMutation({ mutationFn: (text: string) => editAiAttachment(file.id, text) })

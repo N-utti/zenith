@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/Button'
 import { Dropdown } from '@/components/ui/Dropdown'
 import { Textarea } from '@/components/ui/Textarea'
 import { useToast } from '@/components/ui/ToastContext'
+import { isImage } from '@/features/chat/attachments'
 import { useTree } from '@/features/docs/api'
 import { ApiError } from '@/lib/api'
 import { uploadAiAttachment } from './api'
@@ -12,25 +13,31 @@ import { AttachmentEditor } from './AttachmentEditor'
 import { AI_TEMPLATES } from './catalog'
 import { RefDocPicker } from './RefDocPicker'
 import { MAX_ATTACHMENTS, MAX_REF_DOCS, SCOPE_ALL, topFolders } from './scope'
-import type { AiAttachment } from './types'
+import type { AiAttachment, SentFile } from './types'
 
-/** 서버가 읽는 형식(백엔드 #396). 서버가 확장자로 가르므로 고르는 창도 확장자로 거른다. */
-const ATTACH_ACCEPT = '.txt,.md,.csv,.docx,.xlsx,.pdf,.hwpx'
+/** 서버가 읽는 형식(백엔드 #396, 사진은 #698). 서버가 확장자로 가르므로 고르는 창도 확장자로 거른다. */
+const ATTACH_ACCEPT = '.txt,.md,.csv,.docx,.xlsx,.pdf,.hwpx,.png,.jpg,.jpeg,.gif,.webp'
 /** 서버 상한. 넘는 파일은 올리기 전에 막는다(12MB 를 넘으면 서버 앞단이 사유 없이 끊는다). */
 const ATTACH_MAX_BYTES = 10 * 1024 * 1024
+
+/** 입력창의 첨부 칩. 방금 올린 것은 글자 수가 있고, 대화에서 되살린 것은 없다. */
+type Chip = SentFile & Partial<Pick<AiAttachment, 'chars'>>
 
 export function AiComposer({
   disabled,
   initialText = '',
-  dropAttachments = 0,
+  adopt,
   onSend,
 }: {
   disabled: boolean
   /** ⌘K 팔레트에서 넘어온 검색어. 부모가 `key`로 리마운트시켜 채운다. */
   initialText?: string
-  /** 서버가 첨부를 거절할 때마다 오른다(7일 지나 지워짐). 오르면 칩을 비운다. 안 그러면 다음 질문도 같은 422 다. */
-  dropAttachments?: number
-  onSend: (prompt: string, scope: string | null, docs: string[], attachments: string[]) => void
+  /**
+   * 첨부 칩을 갈아 끼운다(`n` 이 오를 때마다). 대화를 다시 열면 마지막 질문에 실었던 첨부로,
+   * 서버가 첨부를 거절하면(7일 지나 지워짐) 빈 목록으로. 안 비우면 다음 질문도 같은 422 다.
+   */
+  adopt: { n: number; files: SentFile[] }
+  onSend: (prompt: string, scope: string | null, docs: string[], attachments: SentFile[]) => void
 }) {
   const toast = useToast()
   const [text, setText] = useState(initialText)
@@ -49,16 +56,17 @@ export function AiComposer({
   })
 
   // 첨부도 보낸 뒤에 남는다(참고 문서와 같은 이유). 올리는 중에는 보내지 않는다. 첨부 없이 나가 버린다.
-  const [attachments, setAttachments] = useState<AiAttachment[]>([])
+  // 되살린 첨부는 글자 수를 모른다(서버가 대화에 이름만 남긴다).
+  const [attachments, setAttachments] = useState<Chip[]>(adopt.files)
   const [uploading, setUploading] = useState(0)
-  // 이전 렌더 기억 패턴(effect 아님). 칩은 서버가 어느 첨부를 거절했는지 몰라 전부 비운다.
-  const [dropped, setDropped] = useState(dropAttachments)
-  if (dropped !== dropAttachments) {
-    setDropped(dropAttachments)
-    setAttachments([])
+  // 이전 렌더 기억 패턴(effect 아님). 거절이면 서버가 어느 첨부를 거절했는지 몰라 전부 비운 목록이 온다.
+  const [adopted, setAdopted] = useState(adopt.n)
+  if (adopted !== adopt.n) {
+    setAdopted(adopt.n)
+    setAttachments(adopt.files)
   }
   const fileInput = useRef<HTMLInputElement>(null)
-  const [editing, setEditing] = useState<AiAttachment | null>(null)
+  const [editing, setEditing] = useState<Chip | null>(null)
   const room = MAX_ATTACHMENTS - attachments.length - uploading
 
   const attach = (files: File[]) => {
@@ -84,12 +92,14 @@ export function AiComposer({
 
   const send = () => {
     const prompt = text.trim()
-    if (!prompt || disabled || uploading > 0) return
+    if (!prompt || disabled) return
+    // 조용히 무시하면 보낸 줄 안다. 첨부 없이 나가는 것보다 기다리게 한다.
+    if (uploading > 0) return toast.info('첨부를 올리는 중입니다. 다 올라가면 보내 주세요.')
     onSend(
       prompt,
       scope === SCOPE_ALL ? null : scope,
       refDocs.map((doc) => doc.id),
-      attachments.map((file) => file.id),
+      attachments.map(({ id, name }) => ({ id, name })),
     )
     setText('')
   }
@@ -146,8 +156,14 @@ export function AiComposer({
                 >
                   <Paperclip className="size-3.5 shrink-0" />
                   <span className="truncate">{file.name}</span>
-                  {/* 서버가 뽑은 글자 수. 길면 앞부분만 읽힌다. */}
-                  <span className="text-subtle shrink-0">{file.chars.toLocaleString()}자</span>
+                  {/* 서버가 뽑은 글자 수. 길면 앞부분만 읽힌다. 사진은 글자 수가 없다(그림으로 읽는다). */}
+                  {isImage(file.name) ? (
+                    <span className="text-subtle shrink-0">사진</span>
+                  ) : (
+                    file.chars !== undefined && (
+                      <span className="text-subtle shrink-0">{file.chars.toLocaleString()}자</span>
+                    )
+                  )}
                   {canEdit(file.name) && (
                     <button
                       type="button"
@@ -191,6 +207,13 @@ export function AiComposer({
             rows={2}
             // 서버 상한(ChatIn.message). 넘기면 422 인데 그 사유는 배열이라 화면에 일반 실패만 뜬다.
             maxLength={30000}
+            // 화면 갈무리는 파일로 저장하지 않고 붙여넣는다. 파일이 든 붙여넣기는 첨부로 올린다.
+            onPaste={(e) => {
+              const files = [...e.clipboardData.files]
+              if (files.length === 0) return
+              e.preventDefault()
+              attach(files)
+            }}
             aria-label="AI에게 물어보기"
             placeholder="위키에 물어보거나, 템플릿으로 문서를 작성하세요"
             className="resize-none border-0 bg-transparent p-0 text-[13.5px] focus:border-0"
@@ -227,7 +250,7 @@ export function AiComposer({
               type="button"
               onClick={() => fileInput.current?.click()}
               disabled={room <= 0}
-              title="txt·md·csv·docx·xlsx·pdf·hwpx, 10MB 까지. 7일 뒤 삭제됩니다."
+              title="txt·md·csv·docx·xlsx·pdf·hwpx·사진(png·jpg·gif·webp), 10MB 까지. 7일 뒤 삭제됩니다."
               className="border-line text-muted hover:border-line-strong hover:text-fg flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Paperclip className="size-3.5" />

@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Copy,
   FilePlus2,
+  Paperclip,
   RefreshCw,
   Sparkles,
   ThumbsUp,
@@ -161,9 +162,24 @@ export function Conversation({
           if (message.role === 'user') {
             return (
               <div key={message.id} className="flex justify-end">
-                <p className="bg-accent text-on-accent max-w-[78%] rounded-xl rounded-tr-sm px-3.5 py-2.5 text-sm leading-relaxed">
-                  {message.body}
-                </p>
+                <div className="bg-accent text-on-accent max-w-[78%] rounded-xl rounded-tr-sm px-3.5 py-2.5 text-sm leading-relaxed">
+                  {/* 같이 보낸 첨부. 없으면 첨부가 간 것인지 화면에서 알 길이 없다. */}
+                  {(message.attachments?.length ?? 0) > 0 && (
+                    <ul aria-label="첨부" className="mb-1.5 flex flex-wrap gap-1.5">
+                      {message.attachments?.map((file) => (
+                        <li
+                          key={file.id}
+                          title={file.name}
+                          className="bg-on-accent/15 flex max-w-52 items-center gap-1 rounded-full px-2 py-0.5 text-xs"
+                        >
+                          <Paperclip className="size-3 shrink-0" aria-hidden />
+                          <span className="truncate">{file.name}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <p>{message.body}</p>
+                </div>
               </div>
             )
           }
