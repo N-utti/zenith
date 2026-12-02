@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
+from sqlalchemy.orm.attributes import flag_modified
 
 from app import acl, audit, convert, storage, ydoc
 from app.ai import embed
@@ -344,6 +345,13 @@ async def _require_pin_editor(
         )
         await db.commit()
         raise ApiError(403, "FORBIDDEN", "상단 고정은 임원만 바꿀 수 있습니다.")
+
+
+def _keep_updated_at(doc: Document) -> None:
+    """내용이 아닌 칸(스위치·고정)만 바꾸는 UPDATE 가 수정 시각을 올리지 않게 한다. `updated_at` 은 ORM UPDATE 마다
+    now() 로 갱신되는 칸이라(models.py), 지금 값을 SET 에 넣어 그 갱신을 막는다. 안 하면 고정·잠금만 눌러도
+    그 문서가 「이어서 작업」 맨 위로 뛴다(Codex 리뷰, 서로 다른 트랜잭션으로 확인)."""
+    flag_modified(doc, "updated_at")
 
 
 def _set_pinned(
@@ -861,6 +869,7 @@ async def update_doc(
         await _require_pin_editor(db, request, user, doc)
         if not changes:
             _set_pinned(db, request, user, doc, pinned)
+            _keep_updated_at(doc)
             await db.commit()
             await db.refresh(doc)
     if not changes:
@@ -924,9 +933,10 @@ async def update_doc(
         setattr(doc, key, value)
     if changes.keys() - {"ai_source", "locked"}:
         doc.updated_by = user.id
-        doc.updated_at = (
-            _now()
-        )  # 제목만 바뀌어도 "이어서 작업" 순서에 잡히게. 스위치만은 내용 변경이 아니다
+        # 제목만 바뀌어도 "이어서 작업" 순서에 잡히게
+        doc.updated_at = _now()
+    else:
+        _keep_updated_at(doc)  # 스위치만은 내용 변경이 아니다
     if "ai_source" in changes:
         # 「AI 에 보내지 않을 문서」를 누가 다시 켰는지 추적할 수 있게(문서는 권한 구분이 없어 누구나 토글한다)
         audit.record(

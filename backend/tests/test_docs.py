@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from httpx import AsyncClient
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, update
 from sqlalchemy.engine import Engine
 
 from app import audit
@@ -763,12 +763,31 @@ async def test_workspace_pin(client: AsyncClient, users: Users, app_db) -> None:
     ).scalars()
     assert {str(d.target_id) for d in denied} == {doc["id"], str(root.id)}
 
+    # 수정 시각을 과거로 심어 둔다 — 테스트는 한 트랜잭션이라 now() 가 고정이어서, 그대로 두면 시각이 올라가도 못 본다
+    long_ago = datetime(2026, 1, 1, tzinfo=UTC)
+    await app_db.execute(
+        update(Document).where(Document.id == uuid.UUID(doc["id"])).values(updated_at=long_ago)
+    )
+    await app_db.flush()
     await login(client, "jaeho@zenith.co.kr")
     r = await client.patch(doc_url, json={"pinned": True}, headers=csrf(client))
     assert r.status_code == 200 and r.json()["pinned_at"] is not None
     at = r.json()["pinned_at"]
-    assert r.json()["updated_at"] == doc["updated_at"]
-    assert r.json()["updated_by"]["id"] == str(users.lead.id)
+    assert (
+        datetime.fromisoformat(r.json()["updated_at"]) == long_ago
+    )  # 고정은 수정 시각을 안 올린다
+    # 스위치(잠금·AI 근거)도 같다. 제목을 바꾸면 올라간다
+    for body in ({"ai_source": False}, {"ai_source": True, "pinned": True}):
+        r = await client.patch(doc_url, json=body, headers=csrf(client))
+        assert datetime.fromisoformat(r.json()["updated_at"]) == long_ago, body
+    r = await client.patch(doc_url, json={"title": "취업규칙"}, headers=csrf(client))
+    assert datetime.fromisoformat(r.json()["updated_at"]) > long_ago
+    await app_db.execute(
+        update(Document)
+        .where(Document.id == uuid.UUID(doc["id"]))
+        .values(updated_at=long_ago, updated_by=users.lead.id)
+    )
+    await app_db.flush()
     # 또 고정해도 시각은 그대로(순서가 안 흔들린다), 감사도 한 줄
     r = await client.patch(doc_url, json={"pinned": True}, headers=csrf(client))
     assert r.json()["pinned_at"] == at
