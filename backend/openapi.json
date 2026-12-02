@@ -1738,7 +1738,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "프로젝트 목록 — 전 직원, 최근에 만든 것부터 (04 밖, README 40)",
+        "summary": "프로젝트 목록 — 내가 볼 수 있는 것만(README 85), 최근에 만든 것부터 (04 밖, README 40)",
         "operationId": "list_projects_api_projects_get",
         "responses": {
           "200": {
@@ -1757,7 +1757,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "프로젝트 만들기 {name, description?}",
+        "summary": "프로젝트 만들기 {name, description?, min_role?, allowed_users?, allowed_teams?}",
         "operationId": "create_project_api_projects_post",
         "requestBody": {
           "content": {
@@ -1839,7 +1839,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "프로젝트 고치기 {name?, description?}",
+        "summary": "프로젝트 고치기 {name?, description?} · 열람 범위 {min_role?, allowed_users?, allowed_teams?} 는 만든 사람·임원만(403)",
         "operationId": "update_project_api_projects__id__patch",
         "parameters": [
           {
@@ -13906,6 +13906,34 @@
             "maxLength": 500,
             "title": "Description",
             "default": ""
+          },
+          "min_role": {
+            "type": "string",
+            "enum": [
+              "member",
+              "lead",
+              "exec"
+            ],
+            "title": "Min Role",
+            "default": "member"
+          },
+          "allowed_users": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Allowed Users"
+          },
+          "allowed_teams": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Allowed Teams"
           }
         },
         "type": "object",
@@ -13948,6 +13976,31 @@
           "can_delete": {
             "type": "boolean",
             "title": "Can Delete"
+          },
+          "min_role": {
+            "type": "string",
+            "enum": [
+              "member",
+              "lead",
+              "exec"
+            ],
+            "title": "Min Role"
+          },
+          "allowed_users": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Allowed Users"
+          },
+          "allowed_teams": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Allowed Teams"
           }
         },
         "type": "object",
@@ -13959,7 +14012,10 @@
           "created_at",
           "task_count",
           "done_count",
-          "can_delete"
+          "can_delete",
+          "min_role",
+          "allowed_users",
+          "allowed_teams"
         ],
         "title": "ProjectOut"
       },
@@ -13989,6 +14045,54 @@
               }
             ],
             "title": "Description"
+          },
+          "min_role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "member",
+                  "lead",
+                  "exec"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Role"
+          },
+          "allowed_users": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array",
+                "maxItems": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Users"
+          },
+          "allowed_teams": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array",
+                "maxItems": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Teams"
           }
         },
         "type": "object",

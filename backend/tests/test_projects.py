@@ -3,10 +3,10 @@
 from collections.abc import Callable
 
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AuditEvent, ProjectTask, User
+from app.models import AuditEvent, ProjectTask, Team, User
 from tests.conftest import PW_HASH, Users, csrf, login
 
 API = "/api"
@@ -269,3 +269,180 @@ async def test_task_start_date(client: AsyncClient, users: Users) -> None:
         headers=h,
     )
     assert r.status_code == 200 and r.json()["due_date"] is None
+
+
+async def test_project_access(
+    client: AsyncClient, make_client: Callable[[], AsyncClient], users: Users, app_db: AsyncSession
+) -> None:
+    """열람 범위(README 85) — 등급·지정한 사람·지정한 팀·만든 사람만 본다. 못 보면 목록에서 빠지고 전부 404 + 감사.
+    범위는 만든 사람·임원만 바꾼다(403 + 감사, 같이 보낸 이름도 안 바뀐다)."""
+    sales = Team(name="영업팀")
+    app_db.add(sales)
+    await app_db.flush()
+    minji = User(
+        name="이민지",
+        email="minji@zenith.co.kr",
+        pw_hash=PW_HASH,
+        role="member",
+        team_id=sales.id,
+        active=True,
+    )
+    loner = User(name="한솔", email="sol@zenith.co.kr", pw_hash=PW_HASH, role="member", active=True)
+    app_db.add_all([minji, loner])
+    await app_db.flush()
+
+    h = await _as(client, "sujin@zenith.co.kr")  # 만든 사람은 평사원
+    open_ = await _project(client, h, "전원 공개")
+    assert (open_["min_role"], open_["allowed_users"], open_["allowed_teams"]) == ("member", [], [])
+    secret = await _project(client, h, "영업 전략", min_role="exec", allowed_teams=[str(sales.id)])
+    assert secret["min_role"] == "exec" and secret["allowed_teams"] == [str(sales.id)]
+    task = await _task(client, h, secret["id"])
+    url = f"{API}/projects/{secret['id']}"
+
+    async def names(c: AsyncClient, hh: dict) -> set[str]:
+        return {p["name"] for p in (await c.get(f"{API}/projects", headers=hh)).json()["items"]}
+
+    assert await names(client, h) == {"전원 공개", "영업 전략"}  # 만든 사람은 등급이 모자라도 본다
+
+    async with make_client() as lead, make_client() as other, make_client() as boss:
+        h_lead = await _as(lead, "donghyun@zenith.co.kr")  # 팀장, 개발팀 — 못 본다
+        h_minji = await _as(other, "minji@zenith.co.kr")  # 평사원, 영업팀 — 팀 지정으로 본다
+        h_boss = await _as(boss, "jaeho@zenith.co.kr")  # 임원 — 전부 본다
+
+        assert await names(lead, h_lead) == {"전원 공개"}
+        for method, path, body in (
+            ("get", url, None),
+            ("patch", url, {"name": "뚫림"}),
+            ("patch", url, {"min_role": "member"}),
+            ("delete", url, None),
+            ("get", f"{url}/tasks", None),
+            ("post", f"{url}/tasks", {"title": "끼워 넣기"}),
+            ("patch", f"{API}/project-tasks/{task['id']}", {"title": "뚫림"}),
+            ("delete", f"{API}/project-tasks/{task['id']}", None),
+        ):
+            r = await lead.request(method, path, json=body, headers=h_lead)
+            assert (r.status_code, r.json()["code"]) == (404, "NOT_FOUND"), (method, path)
+        denied = (
+            (await app_db.execute(select(AuditEvent).where(AuditEvent.kind == "acl.denied")))
+            .scalars()
+            .all()
+        )
+        assert len(denied) == 8
+        assert {(d.actor_id, str(d.target_id), d.detail["reason"]) for d in denied} == {
+            (users.lead.id, secret["id"], "view")
+        }
+        # 없는 것은 같은 404 지만 감사에 남지 않는다
+        nowhere = "00000000-0000-0000-0000-000000000000"
+        for path in (f"{API}/projects/{nowhere}", f"{API}/projects/{nowhere}/tasks"):
+            assert (await lead.get(path, headers=h_lead)).status_code == 404
+        r = await lead.delete(f"{API}/project-tasks/{nowhere}", headers=h_lead)
+        assert r.status_code == 404
+        count = await app_db.scalar(
+            select(func.count()).select_from(AuditEvent).where(AuditEvent.kind == "acl.denied")
+        )
+        assert count == 8
+
+        # 팀 지정 — 보고, 업무를 만들고, 이름을 고친다. 범위는 못 바꾼다(같이 보낸 이름도 그대로)
+        assert await names(other, h_minji) == {"전원 공개", "영업 전략"}
+        r = await other.get(url, headers=h_minji)
+        assert r.status_code == 200 and r.json()["can_delete"] is False
+        assert (
+            await other.post(f"{url}/tasks", json={"title": "견적"}, headers=h_minji)
+        ).status_code == 201
+        r = await other.patch(url, json={"description": "3분기"}, headers=h_minji)
+        assert r.status_code == 200 and r.json()["description"] == "3분기"
+        r = await other.patch(url, json={"name": "내 것", "min_role": "member"}, headers=h_minji)
+        assert (r.status_code, r.json()["code"]) == (403, "FORBIDDEN")
+        r = await other.patch(url, json={"allowed_users": []}, headers=h_minji)
+        assert r.status_code == 403
+        r = await client.get(url, headers=h)
+        assert (r.json()["name"], r.json()["min_role"]) == ("영업 전략", "exec")
+        access_denied = (
+            (
+                await app_db.execute(
+                    select(AuditEvent).where(
+                        AuditEvent.kind == "acl.denied", AuditEvent.actor_id == minji.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert [d.detail["reason"] for d in access_denied] == ["access", "access"]
+
+        # 임원은 만든 사람이 아니어도 보고, 범위를 바꾼다
+        assert await names(boss, h_boss) == {"전원 공개", "영업 전략"}
+        r = await boss.patch(
+            url, json={"allowed_users": [str(users.lead.id)], "allowed_teams": []}, headers=h_boss
+        )
+        assert r.status_code == 200
+        assert r.json()["allowed_users"] == [str(users.lead.id)] and r.json()["allowed_teams"] == []
+        # 사람 지정으로 팀장이 보고, 팀 지정이 빠진 영업팀은 못 본다
+        assert await names(lead, h_lead) == {"전원 공개", "영업 전략"}
+        assert await names(other, h_minji) == {"전원 공개"}
+        assert (await other.get(f"{url}/tasks", headers=h_minji)).status_code == 404
+
+        # 등급 — 팀장 이상으로 낮추면 지정 없이도 팀장이 본다. 평사원은 여전히 못 본다
+        r = await client.patch(
+            url, json={"min_role": "lead", "allowed_users": []}, headers=h
+        )  # 만든 사람
+        assert r.status_code == 200 and r.json()["min_role"] == "lead"
+        assert await names(lead, h_lead) == {"전원 공개", "영업 전략"}
+        assert await names(other, h_minji) == {"전원 공개"}
+
+    logged = (
+        (await app_db.execute(select(AuditEvent).where(AuditEvent.kind == "projects.access")))
+        .scalars()
+        .all()
+    )
+    # 누구에게 열었는지 id 로 남는다. 범위를 걸어 만든 것도 남고, 기본값으로 만든 「전원 공개」 는 안 남는다
+    assert [(e.actor_id, e.detail) for e in logged] == [
+        (
+            users.member.id,
+            {"min_role": "exec", "allowed_users": [], "allowed_teams": [str(sales.id)]},
+        ),
+        (
+            users.exec.id,
+            {"min_role": "exec", "allowed_users": [str(users.lead.id)], "allowed_teams": []},
+        ),
+        (users.member.id, {"min_role": "lead", "allowed_users": []}),
+    ]
+
+    # 팀이 없는 사람은 팀 지정으로 못 본다(팀 지정이 비어 있지 않아도)
+    await client.patch(url, json={"min_role": "exec", "allowed_teams": [str(sales.id)]}, headers=h)
+    async with make_client() as alone:
+        h_alone = await _as(alone, "sol@zenith.co.kr")
+        assert await names(alone, h_alone) == {"전원 공개"}
+
+    # 검증 — 없는 사람·팀, null, 모르는 등급, 너무 긴 목록
+    for bad in (
+        {"allowed_users": [nowhere]},
+        {"allowed_teams": [nowhere]},
+        {"allowed_users": None},
+        {"min_role": None},
+        {"min_role": "boss"},
+        {"allowed_users": [nowhere] * 201},
+    ):
+        r = await client.patch(url, json=bad, headers=h)
+        assert (r.status_code, r.json()["code"]) == (422, "VALIDATION"), bad
+        r = await client.post(f"{API}/projects", json={"name": "x", **bad}, headers=h)
+        assert r.status_code == 422, bad
+    r = await client.get(url, headers=h)
+    assert (r.json()["min_role"], r.json()["allowed_teams"]) == ("exec", [str(sales.id)])
+
+    # 사람은 맞고 팀이 틀린 요청 — 422 면 같이 보낸 이름·등급·사람 지정도 하나도 안 바뀐다. 만들기도 프로젝트가 안 생긴다
+    half = {"min_role": "lead", "allowed_users": [str(users.lead.id)], "allowed_teams": [nowhere]}
+    r = await client.patch(url, json={"name": "반쯤", **half}, headers=h)
+    assert r.status_code == 422
+    r = await client.post(f"{API}/projects", json={"name": "반쯤", **half}, headers=h)
+    assert r.status_code == 422
+    r = await client.get(url, headers=h)
+    assert (r.json()["name"], r.json()["min_role"], r.json()["allowed_users"]) == (
+        "영업 전략",
+        "exec",
+        [],
+    )
+    assert "반쯤" not in await names(client, h)
+    # 겹쳐 적은 사람은 한 번만 들어간다
+    r = await client.patch(url, json={"allowed_users": [str(users.lead.id)] * 3}, headers=h)
+    assert r.status_code == 200 and r.json()["allowed_users"] == [str(users.lead.id)]
