@@ -5,6 +5,7 @@
 FR-AUTH-04(LDAP/AD 확장점): 자격증명 검증은 `_verify_credentials` 한 곳이다 — LDAP 은 이 함수를 바꾼다.
 """
 
+import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -34,6 +35,7 @@ from app.security import (
 log = logging.getLogger(__name__)
 
 REFRESH_GRACE = timedelta(seconds=10)  # 동시 refresh 유예(#340) — 아래 refresh() 참조
+_login_slots = asyncio.Semaphore(4)  # 동시에 도는 로그인 수 — login() 참조
 
 router = APIRouter(tags=["auth"])
 
@@ -78,7 +80,7 @@ def _now() -> datetime:
 async def _verify_credentials(db: AsyncSession, email: str, password: str) -> User | None:
     """이메일·비밀번호가 맞으면 사용자, 아니면 None. 활성 여부는 여기서 보지 않는다."""
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
-    # 해시 검증(argon2, 수백 ms)을 기다리는 동안 DB 커넥션을 쥐지 않는다 — 동시 로그인 15건이 풀(5+10)을 다 쓰면
+    # 해시 검증(argon2, 수십 ms·64MiB)을 기다리는 동안 DB 커넥션을 쥐지 않는다 — 동시 로그인 15건이 풀(5+10)을 다 쓰면
     # 다른 API 가 전부 멈춘다(보안 점검 2026-12-02). 읽기만 했으니 커밋은 커넥션을 돌려주는 일뿐이다
     await db.commit()
     ok = await verify_password_async(password, user.pw_hash if user else _DUMMY_HASH)
@@ -118,6 +120,15 @@ async def _open_session(db: AsyncSession, request: Request, response: Response, 
 async def login(
     body: LoginIn, request: Request, response: Response, db: AsyncSession = Depends(get_db)
 ) -> None:
+    # 한도는 「세기 → 해시 검증 → 실패 기록」 순서라, 한꺼번에 몰린 요청은 서로의 실패를 못 보고 전부 통과한다.
+    # 전에는 DB 풀(15)이 우연히 그 폭을 묶었는데 검증 동안 커넥션을 놓으면서 풀렸다(리뷰). 로그인 전체를 몇 건씩만
+    # 돌려 넘는 폭을 다시 묶는다. argon2 동시 실행(건당 64MiB)도 같이 묶인다. 줄 서는 동안은 커넥션을 쥐지 않는다.
+    # ponytail: 프로세스 안 세마포어 — worker 1개 전제(스로틀·소켓과 같다). 늘리면 DB 잠금이나 Redis 로.
+    async with _login_slots:
+        await _login(body, request, response, db)
+
+
+async def _login(body: LoginIn, request: Request, response: Response, db: AsyncSession) -> None:
     email = body.email.strip().lower()
     window_start = _now() - timedelta(minutes=settings.login_failure_window_minutes)
     ip = audit.client_ip(request)
@@ -126,9 +137,11 @@ async def login(
     by_email = await audit.count_since(db, "auth.login_fail", window_start, ip=ip, email=email)
     ip_cap = settings.login_max_failures_per_ip  # 0 이면 끔(config.py)
     by_ip = (
-        await audit.count_since(db, "auth.login_fail", window_start, ip=ip) if ip and ip_cap else 0
+        await audit.count_since(db, "auth.login_fail", window_start, ip=ip)
+        if ip and ip_cap > 0
+        else 0
     )
-    if by_email >= settings.login_max_failures or (ip_cap and by_ip >= ip_cap):
+    if by_email >= settings.login_max_failures or (ip_cap > 0 and by_ip >= ip_cap):
         raise ApiError(
             429,
             "AUTH_THROTTLED",

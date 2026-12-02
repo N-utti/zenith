@@ -24,9 +24,10 @@ class Settings(BaseSettings):
     # 이 시간 안에 같은 이메일로 이만큼, 또는 같은 IP 로 이만큼 실패하면 429.
     # 감사 로그(auth.login_fail)를 세므로 별도 저장소가 없다. IP 기준은 이메일을 바꿔 가며 두드리는 걸 막는다.
     login_max_failures: int = 10
-    # 0 = IP 기준 끔(기본). 실서버(Docker Desktop)는 모든 접속이 주소 하나(172.20.0.1)로 보여, 켜 두면 직원들이
-    # 합쳐서 30번 틀릴 때 전원 로그인이 막힌다(보안 점검 2026-12-02). PC 별 주소가 서버까지 오게 되면 30 으로 켠다
-    login_max_failures_per_ip: int = 0
+    # 0 이하 = IP 기준 끔. 사내 서버(infra/docker-compose.yml)는 0 으로 준다 — Docker Desktop 뒤라 모든 접속이
+    # 주소 하나(172.20.0.1)로 보여, 켜 두면 직원들이 합쳐서 30번 틀릴 때 전원 로그인이 막힌다(보안 점검 2026-12-02).
+    # 접속자 주소가 그대로 오는 배포(infra/hosted)는 기본값 30 을 쓴다
+    login_max_failures_per_ip: int = 30
     login_failure_window_minutes: int = 15
     password_min_length: int = 8
 
