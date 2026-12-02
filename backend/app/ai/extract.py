@@ -116,6 +116,9 @@ def image_jpeg(data: bytes) -> bytes:
                 raise Unsupported("image-too-large")
             # JPEG 만 — 줄여서 푼다(다른 형식엔 아무 일 없음)
             im.draft("RGB", (IMAGE_MAX_EDGE, IMAGE_MAX_EDGE))
+            # draft 는 짧은 변이 이미 작으면 안 줄인다(65000×1200 파노라마 = 234MB, Codex 리뷰) — 실제로 풀 크기로 한 번 더
+            if im.width * im.height > IMAGE_MAX_PIXELS:
+                raise Unsupported("image-too-large")
             im.thumbnail((IMAGE_MAX_EDGE, IMAGE_MAX_EDGE))
             # 폰 사진은 돌려 찍혀 있다 — 안 돌리면 글자가 누워 읽힌다. 줄인 뒤에 돌린다: exif_transpose 는 사본을 만들어
             # 먼저 하면 풀린 원본이 한 벌 더 든다(리뷰). 상자가 정사각이라 결과는 같다

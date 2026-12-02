@@ -528,9 +528,13 @@ def test_image_jpeg_shrinks_rotates_and_rejects() -> None:
             extract.image_jpeg(bad)
     with pytest.raises(extract.Unsupported):  # 머리말의 크기만 보고 거절 — 풀지 않는다
         extract.image_jpeg(image_bytes((6000, 5000), "PNG", "1"))
-    with pytest.raises(extract.Unsupported):  # 진행형 JPEG 는 줄여 풀어도 메모리를 다 쓴다 — 낮은 상한
+    with pytest.raises(
+        extract.Unsupported
+    ):  # 진행형 JPEG 는 줄여 풀어도 메모리를 다 쓴다 — 낮은 상한
         extract.image_jpeg(image_bytes((6000, 5000), "JPEG", progressive=True))
     assert extract.image_jpeg(image_bytes((6000, 5000), "JPEG"))[:3] == b"\xff\xd8\xff"
+    with pytest.raises(extract.Unsupported):  # 길쭉한 JPEG 는 draft 가 못 줄인다 — 풀 크기로 거절
+        extract.image_jpeg(image_bytes((30000, 1000), "JPEG"))
     assert (
         extract.is_image("a.JPG") and not extract.is_image("a.pdf") and not extract.is_image("png")
     )
