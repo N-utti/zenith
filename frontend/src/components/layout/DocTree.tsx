@@ -470,6 +470,7 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   /*
    * 고정 묶음의 폴더 줄. 원래 자리의 그 폴더를 조상까지 펼치고 그리로 스크롤한다. 펼침은 폴더 줄마다의
    * 상태라서 기억(`expandedIds`)에 적고 트리를 다시 마운트해 읽힌다.
+   * 대상 폴더와 조상을 펼치고 기억한다(대상 폴더 자신도 펼친 채로 남는 것이 의도다).
    * ponytail: 다시 마운트는 트리 전체다. 폴더가 수백 개라 끊겨 보이면 펼칠 id 를 줄에 내려 주는 쪽으로.
    */
   const treeRef = useRef<HTMLDivElement>(null)
@@ -480,10 +481,11 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
     for (let f = byId.get(id), n = 0; f && n < 64; f = byId.get(f.parent_id ?? ''), n += 1)
       rememberExpanded(f.id, true)
     setRevealKey((k) => k + 1)
+    // 펼친 하위까지 든 놓을 자리가 아니라 그 폴더의 줄로 간다. 하위가 길면 줄이 화면 밖으로 밀린다.
     requestAnimationFrame(() =>
       treeRef.current
-        ?.querySelector(`[data-drop="${CSS.escape(id)}"]`)
-        ?.scrollIntoView({ block: 'nearest' }),
+        ?.querySelector(`[data-drop="${CSS.escape(id)}"] > [data-row]`)
+        ?.scrollIntoView({ block: 'center' }),
     )
   }
 
@@ -948,7 +950,8 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
             const tone = rowTone(item.kind === 'doc' && docId === id, menu?.item.id === id)
             return item.kind === 'doc' ? (
               <div key={id} data-row data-long-press className={cn(ROW, tone)}>
-                <NavLink
+                {/* NavLink 가 아니다. 「현재 페이지」(aria-current)는 원래 자리 줄 하나만 단다. */}
+                <Link
                   to={`/docs/${id}`}
                   onClick={onNavigate}
                   draggable={false}
@@ -959,13 +962,20 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
                 >
                   <span className="text-subtle grid size-5 shrink-0 place-items-center">
                     {item.doc.locked ? (
-                      <FileLock className="size-4" strokeWidth={2} />
+                      <FileLock
+                        role="img"
+                        aria-label="잠긴 문서"
+                        className="size-4"
+                        strokeWidth={2}
+                      >
+                        <title>잠긴 문서</title>
+                      </FileLock>
                     ) : (
                       <FileText className="size-4" strokeWidth={2} />
                     )}
                   </span>
                   <span className="truncate">{item.doc.title}</span>
-                </NavLink>
+                </Link>
               </div>
             ) : (
               <div key={id} data-row data-long-press className={cn(ROW, 'font-medium', tone)}>
@@ -1096,14 +1106,16 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
                   onSelect={() => setAccessId(menu.item.id)}
                 />
               )}
-              {/* 상단 고정은 임원만(개인 폴더 예외 없음, 백엔드 README 81). */}
-              {isExec && (
-                <ContextMenuItem
-                  icon={menuTarget.pinned_at ? PinOff : Pin}
-                  label={menuTarget.pinned_at ? '고정 해제' : '상단에 고정'}
-                  onSelect={() => togglePin(menu.item, menuTarget)}
-                />
-              )}
+              {/* 상단 고정은 임원만(백엔드 README 81). 남의 개인 폴더 자체는 주인만 고쳐 볼 사람인 임원도 403 이라 뺀다.
+                  그 안의 하위 폴더는 임원이면 된다. */}
+              {isExec &&
+                !(menuPrivateRoot?.id === menu.item.id && menuPrivateRoot.owner_id !== meId) && (
+                  <ContextMenuItem
+                    icon={menuTarget.pinned_at ? PinOff : Pin}
+                    label={menuTarget.pinned_at ? '고정 해제' : '상단에 고정'}
+                    onSelect={() => togglePin(menu.item, menuTarget)}
+                  />
+                )}
               <hr className="border-line my-1" />
               {/* 빈 폴더만 지운다. 안에 든 것이 있으면 흐리게 두고 이유를 적는다. 휴지통에 든
                   문서는 트리에 없어 여기서는 모른다. 그 경우는 서버가 거절하고 이유를 준다. */}

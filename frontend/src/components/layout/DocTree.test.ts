@@ -395,7 +395,8 @@ test('고정한 폴더·문서는 맨 위 「고정」 묶음에 고정한 순�
   const container = render(newClient(), pinnedTree)
   const group = container.querySelector('[role="group"][aria-label="고정"]')!
   const rows = [...group.querySelectorAll<HTMLElement>('[data-pin]')]
-  expect(rows.map((el) => el.textContent)).toEqual(['취업규칙', '기획'])
+  // 아이콘의 대체 글(title)을 빼고 이름 칸만 읽는다.
+  expect(rows.map((el) => el.lastElementChild?.textContent)).toEqual(['취업규칙', '기획'])
   // 바로가기 한 줄이다. 끌리지 않고 하위 트리도 다시 그리지 않는다.
   expect(group.querySelector('[data-drag], [data-drop], [aria-expanded]')).toBeNull()
   expect(rows[0].getAttribute('href')).toBe('/docs/d-1')
@@ -435,4 +436,57 @@ test('임원은 고정 묶음의 잠긴 문서 줄에서도 「고정 해제」�
 test('사원에게는 고정 메뉴가 없다', () => {
   const container = render(newClient(), pinnedTree)
   expect(openMenu(container.querySelector('[data-pin="folder"]')!)).not.toContain('고정 해제')
+})
+
+test('접힌 조상 아래의 고정 폴더를 누르면 원래 자리의 그 폴더와 조상이 펼쳐지고 그 줄로 스크롤한다', () => {
+  // 펼침 기억은 모듈 전역이라 앞 테스트와 겹치지 않는 id 를 쓴다.
+  const nested = {
+    folders: [
+      { ...tree.folders[0], id: 'p-top', title: '상위' },
+      {
+        ...tree.folders[0],
+        id: 'p-sub',
+        parent_id: 'p-top',
+        title: '하위',
+        pinned_at: '2026-12-02T00:00:00Z',
+      },
+    ],
+    docs: [],
+  } as unknown as DocTreeData
+  const scrolled = vi.fn()
+  // jsdom 에는 CSS.escape·scrollIntoView 가 없고 requestAnimationFrame 은 늦게 돈다.
+  vi.stubGlobal('CSS', { escape: (s: string) => s })
+  const frames: FrameRequestCallback[] = []
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+  Element.prototype.scrollIntoView = scrolled
+  try {
+    const container = render(newClient(), nested)
+    const expanded = (id: string) =>
+      container
+        .querySelector(`[data-drop="${id}"] > [data-row] button[aria-expanded]`)
+        ?.getAttribute('aria-expanded')
+    expect(expanded('p-top')).toBe('false')
+    expect(container.querySelector('[data-drop="p-sub"]')).toBeNull()
+
+    act(() => container.querySelector<HTMLButtonElement>('[data-pin="folder"]')!.click())
+
+    // 그린 뒤의 프레임에서 스크롤한다.
+    frames.forEach((cb) => cb(0))
+    expect(expanded('p-top')).toBe('true')
+    expect(expanded('p-sub')).toBe('true')
+    expect(scrolled).toHaveBeenCalledWith({ block: 'center' })
+    expect(scrolled.mock.contexts[0]).toBe(
+      container.querySelector('[data-drop="p-sub"] > [data-row]'),
+    )
+  } finally {
+    vi.unstubAllGlobals()
+    delete (Element.prototype as Partial<Element>).scrollIntoView
+  }
+})
+
+test('사원에게는 고정 안 된 폴더·문서 메뉴에도 「상단에 고정」이 없다', () => {
+  const container = render(newClient(), lockedTree)
+  expect(openMenu(container.querySelector('a[data-drag="folder"]')!)).not.toContain('상단에 고정')
+  act(() => container.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')?.click())
+  expect(openMenu(container.querySelector('a[data-drag="doc"]')!)).not.toContain('상단에 고정')
 })
