@@ -385,3 +385,54 @@ test('폴더 이름을 누르면 펼쳐진 폴더가 접힌다(화살표가 아�
   // 접으면서도 폴더 목록 화면으로 가는 것은 그대로다.
   expect(probe(container).path).toBe('/docs')
 })
+
+const pinnedTree = {
+  folders: [{ ...tree.folders[0], pinned_at: '2026-12-02T09:00:00Z' }],
+  docs: [{ ...lockedTree.docs[0], pinned_at: '2026-12-01T09:00:00Z' }],
+} as unknown as DocTreeData
+
+test('고정한 폴더·문서는 맨 위 「고정」 묶음에 고정한 순으로 한 줄씩 보이고, 원래 자리에는 핀 표시가 붙는다', () => {
+  const container = render(newClient(), pinnedTree)
+  const group = container.querySelector('[role="group"][aria-label="고정"]')!
+  const rows = [...group.querySelectorAll<HTMLElement>('[data-pin]')]
+  expect(rows.map((el) => el.textContent)).toEqual(['취업규칙', '기획'])
+  // 바로가기 한 줄이다. 끌리지 않고 하위 트리도 다시 그리지 않는다.
+  expect(group.querySelector('[data-drag], [data-drop], [aria-expanded]')).toBeNull()
+  expect(rows[0].getAttribute('href')).toBe('/docs/d-1')
+  expect(folderRow(container).querySelector('[aria-label="상단 고정됨"]')).not.toBeNull()
+})
+
+test('고정된 것이 없으면 「고정」 묶음을 그리지 않는다', () => {
+  const container = render()
+  expect(container.querySelector('[aria-label="고정"]')).toBeNull()
+})
+
+test('임원은 고정 묶음의 잠긴 문서 줄에서도 「고정 해제」를 고를 수 있다', async () => {
+  auth.user!.role = 'exec'
+  try {
+    api.mockImplementation((path: string) =>
+      Promise.resolve(path === '/docs/d-1' ? { id: 'd-1', pinned_at: null } : pinnedTree),
+    )
+    const container = render(newClient(), pinnedTree)
+    const items = openMenu(container.querySelector('[data-pin="doc"]')!)
+    expect(items).toContain('고정 해제')
+    expect(items).not.toContain('이름 변경')
+    const unpin = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (el) => el.textContent === '고정 해제',
+    )!
+    act(() => unpin.click())
+    await act(async () => {})
+    expect(api).toHaveBeenCalledWith('/docs/d-1', {
+      method: 'PATCH',
+      body: JSON.stringify({ pinned: false }),
+    })
+    expect(toast.success).toHaveBeenCalledWith('취업규칙 문서 고정을 해제했습니다.')
+  } finally {
+    auth.user!.role = 'member'
+  }
+})
+
+test('사원에게는 고정 메뉴가 없다', () => {
+  const container = render(newClient(), pinnedTree)
+  expect(openMenu(container.querySelector('[data-pin="folder"]')!)).not.toContain('고정 해제')
+})

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
+import { Fragment, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { useMutationState } from '@tanstack/react-query'
 import { Link, NavLink, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
@@ -20,6 +20,8 @@ import {
   Lock,
   LockOpen,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Trash2,
 } from 'lucide-react'
@@ -54,6 +56,7 @@ import {
   useRenameDoc,
   useRenameFolder,
   useSetDocLocked,
+  useSetFolderAccess,
   useTree,
 } from '@/features/docs/api'
 import {
@@ -61,6 +64,7 @@ import {
   buildTree,
   canDrop,
   folderAccessLabel,
+  pinnedItems,
   privateRootOf,
   previewDocs,
   type TreeItem,
@@ -179,6 +183,15 @@ const indent = (depth: number) => 8 + depth * 16
 /** 펼친 폴더 안쪽을 따라 내려가는 세로선. 폴더 화살표(20px 칸)의 가운데에 선다. */
 const guideLeft = (depth: number) => indent(depth) + 10
 
+/** 원래 자리의 줄에 다는 고정 표시(백엔드 README 81). 맨 위 「고정」 묶음에도 있다는 뜻이다. */
+function PinMark() {
+  return (
+    <Pin role="img" aria-label="상단 고정됨" className="text-subtle size-3.5 shrink-0">
+      <title>상단 고정됨</title>
+    </Pin>
+  )
+}
+
 function DocRow({
   node,
   depth,
@@ -222,6 +235,7 @@ function DocRow({
           )}
         </span>
         <span className="truncate">{node.doc.title}</span>
+        {node.doc.pinned_at && <PinMark />}
       </NavLink>
     </div>
   )
@@ -347,6 +361,7 @@ function FolderRow({
           className={cn(ROW_LINK, 'px-1.5')}
         >
           <span className="truncate">{title}</span>
+          {node.folder.pinned_at && <PinMark />}
           {access && (
             <Lock role="img" aria-label={access} className="text-subtle size-3.5 shrink-0">
               <title>{access}</title>
@@ -443,12 +458,34 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   const deleteFolder = useDeleteFolder()
   const moveNode = useMoveNode()
   const setLocked = useSetDocLocked()
+  const setFolder = useSetFolderAccess()
 
   // data 는 react-query 캐시 객체라 그대로가 안정적인 참조다. `?? …`를 memo 밖에 두면
   // 매 렌더 새 객체가 되어 아래 memo가 전부 무효화된다.
   const empty = useMemo(() => ({ folders: [], docs: [] }), [])
   const tree = useMemo(() => buildTree(data ?? empty), [data, empty])
   const openPath = useMemo(() => new Set(ancestorsOf(docId, data ?? empty)), [docId, data, empty])
+  const pinned = useMemo(() => pinnedItems(data ?? empty), [data, empty])
+
+  /*
+   * 고정 묶음의 폴더 줄. 원래 자리의 그 폴더를 조상까지 펼치고 그리로 스크롤한다. 펼침은 폴더 줄마다의
+   * 상태라서 기억(`expandedIds`)에 적고 트리를 다시 마운트해 읽힌다.
+   * ponytail: 다시 마운트는 트리 전체다. 폴더가 수백 개라 끊겨 보이면 펼칠 id 를 줄에 내려 주는 쪽으로.
+   */
+  const treeRef = useRef<HTMLDivElement>(null)
+  const [revealKey, setRevealKey] = useState(0)
+  const revealFolder = (id: string) => {
+    const byId = new Map((data?.folders ?? []).map((f) => [f.id, f]))
+    // 깊이 상한은 고리 방어다(`privateRootOf` 와 같은 64).
+    for (let f = byId.get(id), n = 0; f && n < 64; f = byId.get(f.parent_id ?? ''), n += 1)
+      rememberExpanded(f.id, true)
+    setRevealKey((k) => k + 1)
+    requestAnimationFrame(() =>
+      treeRef.current
+        ?.querySelector(`[data-drop="${CSS.escape(id)}"]`)
+        ?.scrollIntoView({ block: 'nearest' }),
+    )
+  }
 
   /** 열려 있는 이름 입력창. 새 폴더는 부모 id 를, 이름 변경은 그 폴더나 문서를 들고 있다. */
   const [naming, setNaming] = useState<
@@ -702,16 +739,20 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
 
   /** `target` 이 든 줄의 메뉴를 (x, y) 에 띄운다. 줄이 아니면 false. */
   const openMenuAt = (target: Element, x: number, y: number) => {
-    const link = target.closest('[data-row]')?.querySelector<HTMLAnchorElement>('a[data-drag]')
+    // 고정 묶음의 줄(`data-pin`)도 원래 자리의 줄과 같은 메뉴를 띄운다. 그 줄은 끌리지 않아 `data-drag` 가 없다.
+    const link = target
+      .closest('[data-row]')
+      ?.querySelector<HTMLElement>('a[data-drag], [data-pin]')
     const id = link?.dataset.id
     if (!link || !id) return false
     // 키보드로 열면 포인터 좌표가 없다. 그 줄 바로 아래에 띄운다.
     const rect = link.getBoundingClientRect()
     setMenu({
-      item: { kind: link.dataset.drag === 'folder' ? 'folder' : 'doc', id },
+      item: { kind: (link.dataset.drag ?? link.dataset.pin) === 'folder' ? 'folder' : 'doc', id },
       x: x || rect.left,
       y: y || rect.bottom,
-      href: link.href,
+      // 고정 묶음의 폴더 줄은 버튼이라 주소가 없다. 주소는 문서 메뉴의 「새 탭에서 열기」만 쓴다.
+      href: link instanceof HTMLAnchorElement ? link.href : '',
     })
     return true
   }
@@ -807,6 +848,21 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
     )
   }
 
+  /** 상단 고정을 켜고 끈다(백엔드 README 81). 임원만 메뉴가 보인다. 실제 차단은 서버 403. */
+  const togglePin = (item: TreeItem, target: { title: string; pinned_at: string | null }) => {
+    const pin = !target.pinned_at
+    const what = `${target.title} ${item.kind === 'doc' ? '문서' : '폴더'}`
+    // 약속으로 받는다(`move` 와 같은 이유).
+    const req: Promise<unknown> =
+      item.kind === 'doc'
+        ? setLocked.mutateAsync({ id: item.id, pinned: pin })
+        : setFolder.mutateAsync({ id: item.id, pinned: pin })
+    void req.then(
+      () => toast.success(pin ? `${what}를 상단에 고정했습니다.` : `${what} 고정을 해제했습니다.`),
+      (err: unknown) => fail(err, '고정을 바꾸지 못했습니다.'),
+    )
+  }
+
   /** 트리에 보이는 것 기준으로 그 폴더에 든 것이 있는가. */
   const folderHasChildren = (id: string) =>
     !!data &&
@@ -852,7 +908,7 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   }
 
   return (
-    <div {...dragHandlers} {...longPress} onContextMenu={openMenu}>
+    <div ref={treeRef} {...dragHandlers} {...longPress} onContextMenu={openMenu}>
       <input
         ref={filePicker}
         type="file"
@@ -876,19 +932,79 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
         <p className="text-subtle px-3 py-2 text-[13px]">문서가 없습니다.</p>
       )}
 
-      {tree.map((node) =>
-        node.kind === 'folder' ? (
-          <FolderRow
-            key={node.folder.id}
-            node={node}
-            depth={0}
-            openPath={openPath}
-            actions={actions}
-          />
-        ) : (
-          <DocRow key={node.doc.id} node={node} depth={0} actions={actions} />
-        ),
+      {/*
+        상단 고정(백엔드 README 81). 원래 자리의 줄은 그대로 두고 여기에 바로가기 한 줄씩 더 그린다.
+        끌기의 원본·놓을 자리가 아니다(`data-drag`·`data-drop` 없음, 링크 끌기도 끈다). 우클릭은 `data-pin` 으로
+        원래 자리와 같은 메뉴를 띄운다.
+      */}
+      {pinned.length > 0 && (
+        <div aria-label="고정" role="group" className="border-line mb-1 border-b pb-1">
+          <p className="text-subtle flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium">
+            <Pin className="size-3" aria-hidden />
+            고정
+          </p>
+          {pinned.map((item) => {
+            const id = item.kind === 'doc' ? item.doc.id : item.folder.id
+            const tone = rowTone(item.kind === 'doc' && docId === id, menu?.item.id === id)
+            return item.kind === 'doc' ? (
+              <div key={id} data-row data-long-press className={cn(ROW, tone)}>
+                <NavLink
+                  to={`/docs/${id}`}
+                  onClick={onNavigate}
+                  draggable={false}
+                  data-pin="doc"
+                  data-id={id}
+                  className={cn(ROW_LINK, 'pr-2.5')}
+                  style={{ paddingLeft: indent(0) }}
+                >
+                  <span className="text-subtle grid size-5 shrink-0 place-items-center">
+                    {item.doc.locked ? (
+                      <FileLock className="size-4" strokeWidth={2} />
+                    ) : (
+                      <FileText className="size-4" strokeWidth={2} />
+                    )}
+                  </span>
+                  <span className="truncate">{item.doc.title}</span>
+                </NavLink>
+              </div>
+            ) : (
+              <div key={id} data-row data-long-press className={cn(ROW, 'font-medium', tone)}>
+                <button
+                  type="button"
+                  onClick={() => revealFolder(id)}
+                  data-pin="folder"
+                  data-id={id}
+                  aria-label={`${item.folder.title} 폴더로 가기`}
+                  className={cn(ROW_LINK, 'cursor-pointer pr-2.5 text-left')}
+                  style={{ paddingLeft: indent(0) }}
+                >
+                  <span className="text-subtle grid size-5 shrink-0 place-items-center">
+                    <Folder className="size-4" strokeWidth={2} />
+                  </span>
+                  <span className="truncate">{item.folder.title}</span>
+                </button>
+              </div>
+            )
+          })}
+        </div>
       )}
+
+      {/* 고정 묶음의 폴더 줄이 펼침을 다시 읽히려고 키를 바꾼다(위 `revealFolder`). */}
+      <Fragment key={revealKey}>
+        {tree.map((node) =>
+          node.kind === 'folder' ? (
+            <FolderRow
+              key={node.folder.id}
+              node={node}
+              depth={0}
+              openPath={openPath}
+              actions={actions}
+            />
+          ) : (
+            <DocRow key={node.doc.id} node={node} depth={0} actions={actions} />
+          ),
+        )}
+      </Fragment>
 
       {/* 안쪽 폴더를 끄는 동안에는 최상위로 빼는 자리가 된다. 폴더 줄 사이에는 놓을 틈이 없다. */}
       <button
@@ -980,6 +1096,14 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
                   onSelect={() => setAccessId(menu.item.id)}
                 />
               )}
+              {/* 상단 고정은 임원만(개인 폴더 예외 없음, 백엔드 README 81). */}
+              {isExec && (
+                <ContextMenuItem
+                  icon={menuTarget.pinned_at ? PinOff : Pin}
+                  label={menuTarget.pinned_at ? '고정 해제' : '상단에 고정'}
+                  onSelect={() => togglePin(menu.item, menuTarget)}
+                />
+              )}
               <hr className="border-line my-1" />
               {/* 빈 폴더만 지운다. 안에 든 것이 있으면 흐리게 두고 이유를 적는다. 휴지통에 든
                   문서는 트리에 없어 여기서는 모른다. 그 경우는 서버가 거절하고 이유를 준다. */}
@@ -1040,6 +1164,14 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
                     }
                   />
                 )}
+              {/* 고정은 내용 변경이 아니라 잠긴 문서도 된다. 그래서 아래 잠금 조건 밖에 둔다. */}
+              {isExec && (
+                <ContextMenuItem
+                  icon={menuTarget.pinned_at ? PinOff : Pin}
+                  label={menuTarget.pinned_at ? '고정 해제' : '상단에 고정'}
+                  onSelect={() => togglePin(menu.item, menuTarget)}
+                />
+              )}
               {!('locked' in menuTarget && menuTarget.locked) && (
                 <>
                   {/* 제목 없는 문서는 빈 칸으로 연다. 기본 문구를 지우고 치게 하지 않는다. */}

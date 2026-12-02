@@ -10,6 +10,7 @@ import {
   folderRows,
   folderSummary,
   foldersTo,
+  pinnedItems,
   previewDocs,
 } from './tree'
 import type { DocSummary, DocTreeData, Folder } from './types'
@@ -22,6 +23,7 @@ const folder = (id: string, parent_id: string | null, title: string, sort = 0): 
   min_role: 'member',
   allowed_users: [],
   owner_id: null,
+  pinned_at: null,
 })
 const doc = (
   id: string,
@@ -37,6 +39,7 @@ const doc = (
   deleted_at,
   ai_source: true,
   locked: false,
+  pinned_at: null,
 })
 
 const data: DocTreeData = {
@@ -264,4 +267,25 @@ it('개인 폴더 경계: 폴더는 못 넘고, 문서는 걸린 개인 폴더�
   expect(canDrop({ kind: 'doc', id: 'd-q' }, 's-1', priv, me)).toBe(false)
   expect(canDrop({ kind: 'doc', id: 'd-q' }, 'p-1', priv, me)).toBe(false)
   expect(canDrop({ kind: 'doc', id: 'd-s' }, 'q-2', priv, me)).toBe(false)
+})
+
+it('pinnedItems 는 고정된 폴더·문서만 고정한 순(오래된 것 먼저)으로 준다', () => {
+  const at = (iso: string) => ({ pinned_at: iso })
+  const pinned: DocTreeData = {
+    folders: [
+      { ...folder('f-1', null, '위키'), ...at('2026-12-02T00:00:00Z') },
+      folder('f-2', null, '팀'),
+    ],
+    docs: [
+      { ...doc('d-1', 'f-1', '규칙'), ...at('2026-12-03T00:00:00Z') },
+      { ...doc('d-2', 'f-1', '안내'), ...at('2026-12-01T00:00:00+09:00') },
+      // 휴지통 문서는 고정돼 있어도 빠진다.
+      { ...doc('d-3', 'f-1', '지운 것', '2026-12-04T00:00:00Z'), ...at('2026-11-01T00:00:00Z') },
+      doc('d-4', 'f-1', '보통'),
+    ],
+  }
+  expect(
+    pinnedItems(pinned).map((item) => (item.kind === 'doc' ? item.doc.id : item.folder.id)),
+  ).toEqual(['d-2', 'f-1', 'd-1'])
+  expect(pinnedItems({ folders: [], docs: [] })).toEqual([])
 })

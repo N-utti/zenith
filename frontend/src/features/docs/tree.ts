@@ -159,6 +159,24 @@ export function canDrop(
   return true
 }
 
+/** 사이드바 맨 위 「고정」 묶음의 한 줄. 폴더는 하위 트리 없이 바로가기 한 줄이다. */
+export type PinnedItem = { kind: 'folder'; folder: Folder } | { kind: 'doc'; doc: DocSummary }
+
+/**
+ * 상단에 고정된 폴더·문서(백엔드 README 81). 고정한 순(오래된 것 먼저)이다. 휴지통 문서는 서버가 이미
+ * 빼고 주지만 `buildTree` 와 같은 안전망으로 한 번 더 뺀다.
+ */
+export function pinnedItems({ folders, docs }: DocTreeData): PinnedItem[] {
+  const at = (item: PinnedItem) =>
+    Date.parse((item.kind === 'folder' ? item.folder.pinned_at : item.doc.pinned_at) ?? '')
+  return [
+    ...folders.filter((f) => f.pinned_at).map((folder) => ({ kind: 'folder' as const, folder })),
+    ...docs
+      .filter((d) => d.pinned_at && !d.deleted_at)
+      .map((doc) => ({ kind: 'doc' as const, doc })),
+  ].sort((a, b) => at(a) - at(b))
+}
+
 /** 최근 수정순. */
 export const byRecent = (a: DocSummary, b: DocSummary) => b.updated_at.localeCompare(a.updated_at)
 

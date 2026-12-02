@@ -60,6 +60,7 @@ export function useRenameFolder() {
 
 /**
  * 폴더 열람 권한(백엔드 #421). 임원만 된다(그 외 403). 바뀐 칸만 보낸다. 사람 지정은 전체 교체다.
+ * 상단 고정(`pinned`, 백엔드 README 81)도 여기로 보낸다. 역시 임원만이다.
  */
 export function useSetFolderAccess() {
   const qc = useQueryClient()
@@ -71,6 +72,7 @@ export function useSetFolderAccess() {
       id: string
       min_role?: Folder['min_role']
       allowed_users?: string[]
+      pinned?: boolean
     }) => api<Folder>(`/folders/${id}`, { method: 'PATCH', body: JSON.stringify(change) }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: docKeys.tree }),
   })
@@ -193,12 +195,13 @@ export function useSetAiSource(docId: string) {
 /**
  * 문서를 잠그거나 푼다(백엔드 #619). 임원만 되고(아니면 403), 잠긴 문서는 누구도 고치지 못한다(423).
  * 트리 메뉴가 어느 문서에나 쓰도록 id 를 호출 때 받는다. 열어 둔 화면은 상세 캐시를 보고 읽기 전용이 된다.
+ * 상단 고정(`pinned`, 백엔드 README 81)도 여기로 보낸다. 임원만 되고 잠긴 문서도 된다.
  */
 export function useSetDocLocked() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, locked }: { id: string; locked: boolean }) =>
-      api<DocSummary>(`/docs/${id}`, { method: 'PATCH', body: JSON.stringify({ locked }) }),
+    mutationFn: ({ id, ...change }: { id: string; locked?: boolean; pinned?: boolean }) =>
+      api<DocSummary>(`/docs/${id}`, { method: 'PATCH', body: JSON.stringify(change) }),
     onSuccess: (doc) => {
       qc.setQueryData(docKeys.detail(doc.id), (prev: DocDetail | undefined) =>
         prev ? { ...prev, ...doc } : undefined,
