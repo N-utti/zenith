@@ -440,7 +440,7 @@ class Todo(Base):
 
 
 class Project(Base):
-    """협업 공간의 프로젝트(03 에 없는 표, 2026-10-12 — README 40, 프론트 #359). 전 직원이 본다."""
+    """협업 공간의 프로젝트(03 에 없는 표, 2026-10-12 — README 40, 프론트 #359). 열람 범위는 README 85."""
 
     __tablename__ = "projects"
 
@@ -448,6 +448,34 @@ class Project(Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = created_at_col()
+    # 열람 최소 등급(README 85) — 폴더·게시판 min_role 과 같은 서열. 지정한 사람·팀과 만든 사람은 등급과 무관하게 본다
+    min_role: Mapped[str] = mapped_column(Text, nullable=False, server_default="member")
+
+
+class ProjectMember(Base):
+    """프로젝트 사람 지정(README 85) — 등급과 무관하게 이 사람에게 연다. 프로젝트·사람이 지워지면 같이 지워진다."""
+
+    __tablename__ = "project_members"
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = created_at_col()
+
+
+class ProjectTeam(Base):
+    """프로젝트 팀 지정(README 85) — 그 팀 사람 전부에게 연다(팀을 옮기면 따라 바뀐다)."""
+
+    __tablename__ = "project_teams"
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    team_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True
+    )
     created_at: Mapped[datetime] = created_at_col()
 
 
