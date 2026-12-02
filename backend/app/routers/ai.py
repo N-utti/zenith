@@ -1250,11 +1250,12 @@ async def chat(
                 )
                 s.add(answer)
                 await s.commit()
-            job.push("citations", [c.model_dump(mode="json") for c in citations])
-            job.push("done", {"message_id": str(answer.id), "session_id": str(session_id)})
-            # 문서의 「AI 질문」 — 그 문서의 기록에 남긴다(README 82). 답을 다 내보낸 뒤에(기록이 화면을 붙잡지 않게)
+            # 문서의 「AI 질문」 — 그 문서의 기록에 남긴다(README 82). done 보다 먼저: 화면은 done 을 받자마자 기록 목록을
+            # 다시 받으므로, 뒤에 남기면 방금 기록이 빠진 목록을 받는다(프론트 리뷰). INSERT 한 번이라 답을 붙잡지 않는다
             if scope_doc is not None:
                 await _record_doc_use(scope_doc, user.id, "ask", answer_text, body.message)
+            job.push("citations", [c.model_dump(mode="json") for c in citations])
+            job.push("done", {"message_id": str(answer.id), "session_id": str(session_id)})
         except LLMError as e:
             log.warning("AI 답변 실패 %s session=%s: %s", e.code, session_id, e.detail)
             job.push("error", {"detail": e.detail, "code": e.code})
