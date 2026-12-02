@@ -1,11 +1,13 @@
 """AI 첨부 글자 추출(README 51) — 올린 파일에서 평문을 뽑는다. 신뢰불가 입력 파싱이라 상한을 먼저 건다.
 
 형식: txt·md·csv(UTF-8, 안 되면 CP949) · docx(zip 안 word/document.xml) · xlsx(openpyxl 읽기 전용) ·
-pdf(pdfplumber — 문단·표, README 68) · hwpx(zip 안 Contents/section*.xml). 구형 hwp(바이너리)·이미지·그 밖은 `Unsupported`.
+pdf(pdfplumber — 문단·표, README 68) · hwpx(zip 안 Contents/section*.xml). 구형 hwp(바이너리)·그 밖은 `Unsupported`.
+사진(png·jpg·gif·webp, README 80)은 글자를 뽑지 않는다 — `image_jpeg` 가 모델에 보낼 JPEG 로 줄인다(`extract()` 에선 `Unsupported`).
 글자가 하나도 없으면(스캔 PDF 등) `Empty`. 결과는 MAX_CHARS 에서 자른다 — 프롬프트에 들어갈 때 다시
 예산(AI_DOC_MAX_CHARS)에 맞춰 잘린다. CPU 작업이라 호출자는 스레드로 돌린다(`asyncio.to_thread`).
 """
 
+import base64
 import csv
 import io
 import json
@@ -44,6 +46,13 @@ _CID = re.compile(r"\(cid:\d+\)")
 PDF_CUT_NOTE = "(PDF 가 길어 여기서 끊는다)"
 MAX_XLSX_CELLS = 200_000
 SUPPORTED = ("txt", "md", "csv", "docx", "xlsx", "pdf", "hwpx")
+# 사진(README 80) — 글자를 뽑지 않고 모델에 그림으로 보낸다. 형식은 확장자가 아니라 Pillow 가 앞 바이트로 판정한다
+IMAGE_EXTS = ("png", "jpg", "jpeg", "gif", "webp")
+IMAGE_MAX_EDGE = 1568  # 긴 변 — 모델이 어차피 이 근처로 줄여 읽는다. 줄여 보내면 토큰(≈ 가로×세로/750)과 전송이 준다
+# 풀기 전 화소 상한(머리말의 크기로 판정 — 압축 폭탄). 기본(baseline) JPEG 는 draft 로 1/8 까지 줄여 풀어 넉넉히,
+# 나머지는 통째로 푼다. 진행형 JPEG 는 줄여 풀어도 계수 버퍼를 그림 전체만큼 잡아(0.9MB 파일이 480MB — 리뷰 재현) 낮은 쪽
+IMAGE_MAX_PIXELS_JPEG = 80_000_000
+IMAGE_MAX_PIXELS = 25_000_000
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _HP = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
@@ -87,6 +96,56 @@ def extract(name: str, data: bytes) -> str:
     if not text:
         raise Empty(ext)
     return text[:MAX_CHARS]
+
+
+def is_image(name: str) -> bool:
+    return "." in name and name.rsplit(".", 1)[-1].lower() in IMAGE_EXTS
+
+
+def image_jpeg(data: bytes) -> bytes:
+    """사진 → 모델에 보낼 JPEG(긴 변 IMAGE_MAX_EDGE 이하, 촬영 방향 적용, 투명은 흰 바탕, 움직이는 그림은 첫 장).
+    png·jpeg·gif·webp 만 연다. 깨졌거나 너무 큰 그림은 `Unsupported`. CPU 작업 — 호출자가 스레드로."""
+    from PIL import Image, ImageOps  # 사진을 받을 때만 올린다
+
+    try:
+        with Image.open(io.BytesIO(data), formats=("PNG", "JPEG", "GIF", "WEBP")) as im:
+            # MPO = 폰의 HDR·다중 사진 JPEG(첫 장만 쓴다)
+            baseline = im.format in ("JPEG", "MPO") and not im.info.get("progressive")
+            limit = IMAGE_MAX_PIXELS_JPEG if baseline else IMAGE_MAX_PIXELS
+            if im.width * im.height > limit:
+                raise Unsupported("image-too-large")
+            # JPEG 만 — 줄여서 푼다(다른 형식엔 아무 일 없음)
+            im.draft("RGB", (IMAGE_MAX_EDGE, IMAGE_MAX_EDGE))
+            im.thumbnail((IMAGE_MAX_EDGE, IMAGE_MAX_EDGE))
+            # 폰 사진은 돌려 찍혀 있다 — 안 돌리면 글자가 누워 읽힌다. 줄인 뒤에 돌린다: exif_transpose 는 사본을 만들어
+            # 먼저 하면 풀린 원본이 한 벌 더 든다(리뷰). 상자가 정사각이라 결과는 같다
+            im = ImageOps.exif_transpose(im)
+            if im.mode in ("RGBA", "LA", "P", "PA"):
+                im = im.convert("RGBA")
+                flat = Image.new("RGB", im.size, "white")
+                flat.paste(im, mask=im.getchannel("A"))
+                im = flat
+            else:
+                im = im.convert("RGB")
+            out = io.BytesIO()
+            im.save(out, "JPEG", quality=85)
+            return out.getvalue()
+    except Unsupported:
+        raise
+    except Exception as e:  # noqa: BLE001 — UnidentifiedImageError·DecompressionBombError·OSError(잘린 파일)… 전부 형식 오류
+        raise Unsupported("image") from e
+
+
+def image_block(jpeg: bytes) -> dict:
+    """`image_jpeg` 결과 → Anthropic 그림 블록(user 메시지 content 에 넣는다)."""
+    return {
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": "image/jpeg",
+            "data": base64.b64encode(jpeg).decode(),
+        },
+    }
 
 
 def _decode(data: bytes) -> str:

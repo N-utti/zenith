@@ -203,7 +203,8 @@ async def test_upload_rejections(app: FastAPI, client: AsyncClient, users: Users
     ai._ai_calls.clear()
     await login(client, "sujin@zenith.co.kr")
     for name, data, detail in (
-        ("a.hwp", b"HWP Document", "지원하지 않는 파일 형식입니다(txt·md·csv·docx·xlsx·pdf·hwpx)."),
+        ("a.hwp", b"HWP Document", UNSUPPORTED),
+        ("a.png", b"not a picture", UNSUPPORTED),  # 확장자만 사진 — 열리지 않으면 거절
         ("a.txt", b"   ", "읽을 글자가 없는 파일입니다."),
         ("a.txt", b"", "빈 파일입니다."),
     ):
@@ -492,3 +493,107 @@ def test_build_xlsx_limits() -> None:
         and ws["B2"].value == "=SUM(A1:A2)+ROUND(B2,1)"
         and ws["A1"].font.bold
     )
+
+
+UNSUPPORTED = "지원하지 않는 파일 형식입니다(txt·md·csv·docx·xlsx·pdf·hwpx·사진 png·jpg·gif·webp)."
+
+
+def image_bytes(size: tuple[int, int], fmt: str = "PNG", mode: str = "RGB", **save) -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new(mode, size, "red" if mode == "RGB" else None).save(buf, fmt, **save)
+    return buf.getvalue()
+
+
+def test_image_jpeg_shrinks_rotates_and_rejects() -> None:
+    """사진(README 80) — 긴 변을 줄이고, 촬영 방향을 적용하고, 투명은 흰 바탕. 사진이 아니거나 너무 크면 Unsupported."""
+    from PIL import Image
+
+    out = Image.open(io.BytesIO(extract.image_jpeg(image_bytes((4000, 1000)))))
+    assert out.format == "JPEG" and out.size == (extract.IMAGE_MAX_EDGE, 392)
+    exif = Image.Exif()
+    exif[0x0112] = 6  # 시계 방향 90도로 돌려 봐야 하는 사진
+    out = Image.open(io.BytesIO(extract.image_jpeg(image_bytes((200, 100), "JPEG", exif=exif))))
+    assert out.size == (100, 200)
+    out = Image.open(io.BytesIO(extract.image_jpeg(image_bytes((10, 10), "PNG", "RGBA"))))
+    assert out.mode == "RGB" and out.getpixel((5, 5))[0] > 250  # 투명 → 흰 바탕(검정 아님)
+    assert extract.image_jpeg(image_bytes((10, 10), "GIF", "P"))[:3] == b"\xff\xd8\xff"
+    for bad in (
+        b"\x89PNG",
+        b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+        image_bytes((8, 8), "BMP"),
+    ):
+        with pytest.raises(extract.Unsupported):
+            extract.image_jpeg(bad)
+    with pytest.raises(extract.Unsupported):  # 머리말의 크기만 보고 거절 — 풀지 않는다
+        extract.image_jpeg(image_bytes((6000, 5000), "PNG", "1"))
+    with pytest.raises(extract.Unsupported):  # 진행형 JPEG 는 줄여 풀어도 메모리를 다 쓴다 — 낮은 상한
+        extract.image_jpeg(image_bytes((6000, 5000), "JPEG", progressive=True))
+    assert extract.image_jpeg(image_bytes((6000, 5000), "JPEG"))[:3] == b"\xff\xd8\xff"
+    assert (
+        extract.is_image("a.JPG") and not extract.is_image("a.pdf") and not extract.is_image("png")
+    )
+
+
+@pytest.mark.usefixtures("minio_bucket")
+async def test_image_attachment_goes_as_picture_and_question_keeps_names(
+    app: FastAPI, client: AsyncClient, users: Users, app_db, monkeypatch
+) -> None:
+    """사진 첨부는 질문에 그림 블록으로 가고(README 80), 질문 행에 첨부 이름이 남아 대화를 되읽을 때 나온다."""
+
+    class One(Answering):
+        answer = "영수증 합계는 12,000원[[1]]"
+
+    _reset(app, One)
+    share_scope(monkeypatch, app_db)
+    ai._ai_calls.clear()
+    await login(client, "sujin@zenith.co.kr")
+    png = image_bytes((3000, 2000))
+    r = await _upload(client, "영수증.PNG", png, "image/png")
+    assert r.status_code == 201, r.text
+    pic = r.json()
+    assert pic["chars"] == 0 and pic["name"] == "영수증.PNG"
+    doc = (await _upload(client, "메모.txt", "점심".encode())).json()
+    ev = await _chat(client, "합계 얼마?", attachments=[pic["id"], doc["id"]])
+    content = SearchingProvider.turns[0][-1]["content"]
+    assert [b["type"] for b in content] == ["image", "text"] and content[1]["text"] == "합계 얼마?"
+    source = content[0]["source"]
+    assert source["type"] == "base64" and source["media_type"] == "image/jpeg"
+    import base64
+
+    from PIL import Image
+
+    sent = Image.open(io.BytesIO(base64.b64decode(source["data"])))
+    assert sent.size == (extract.IMAGE_MAX_EDGE, 1045)  # 줄인 사본이 간다(원본 3000×2000 아님)
+    block = SearchingProvider.systems[0][-1]["text"]
+    assert "[1] 《영수증.PNG》 (사진 — 1번째 그림)" in block and "[2] 《메모.txt》 점심" in block
+    citations = next(d for e, d in ev if e == "citations")
+    assert [(c["n"], c["title"], c["quote"]) for c in citations] == [(1, "영수증.PNG", "")]
+    # 원본은 그대로 내려받는다 — 모델용 사본이 아니라
+    assert (await client.get(f"/api/ai/attachments/{pic['id']}")).content == png
+    # 대화를 되읽으면 질문에 첨부 이름이 있다. 대화 기록(_history)은 글만 — 그림은 다시 실어야 간다
+    session_id = next(d for e, d in ev if e == "done")["session_id"]
+    detail = (await client.get(f"/api/ai/sessions/{session_id}")).json()
+    assert detail["messages"][0]["attachments"] == [
+        {"id": pic["id"], "name": "영수증.PNG"},
+        {"id": doc["id"], "name": "메모.txt"},
+    ]
+    assert detail["messages"][1]["attachments"] is None
+    await _chat(client, "다시", session_id=session_id)
+    assert SearchingProvider.turns[-1][0]["content"] == "합계 얼마?"
+    # 모델용 사본만 사라졌으면(저장소 유실) 그 첨부는 못 쓴다 — 500 이 아니라 422
+    lost = (await _upload(client, "b.jpg", image_bytes((8, 8), "JPEG"))).json()
+    await storage.remove_prefix(f"ai/{users.member.id}/{lost['id']}/{ai.IMAGE_KEY}")
+    r = await client.post(
+        "/api/ai/chat", json={"message": "?", "attachments": [lost["id"]]}, headers=csrf(client)
+    )
+    assert r.status_code == 422 and r.json()["detail"] == "없는 첨부입니다."
+    # 7일 정리 — 모델용 사본까지 같이 지워진다
+    await app_db.execute(
+        update(AiAttachment).values(created_at=datetime.now(UTC) - timedelta(days=8))
+    )
+    await app_db.commit()
+    assert await ai.purge_attachments(app_db) == 3
+    assert await storage.get(f"ai/{users.member.id}/{pic['id']}/{ai.IMAGE_KEY}") is None
+    ai._ai_calls.clear()

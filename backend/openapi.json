@@ -3594,7 +3594,7 @@
         "tags": [
           "ai"
         ],
-        "summary": "AI 첨부 올리기 — txt·md·csv·docx·xlsx·pdf·hwpx 10MB, 평문을 뽑아 둔다(7일 보관) → {id, name, size, content_type, chars}",
+        "summary": "AI 첨부 올리기 — txt·md·csv·docx·xlsx·pdf·hwpx·사진(png·jpg·gif·webp) 10MB, 평문을 뽑아 둔다(사진은 chars 0 — 그림으로 읽는다, 7일 보관) → {id, name, size, content_type, chars}",
         "operationId": "upload_ai_attachment_api_ai_attachments_post",
         "requestBody": {
           "content": {
@@ -12314,6 +12314,25 @@
         ],
         "title": "MembersIn"
       },
+      "MessageAttachment": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "MessageAttachment"
+      },
       "MessageOut": {
         "properties": {
           "id": {
@@ -14066,6 +14085,20 @@
           "body": {
             "type": "string",
             "title": "Body"
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MessageAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachments"
           },
           "citations": {
             "anyOf": [
