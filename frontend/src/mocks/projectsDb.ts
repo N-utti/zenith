@@ -12,8 +12,9 @@ import {
   type TaskInput,
 } from '@/features/projects/types'
 import { toISODate } from '@/lib/datetime'
-import type { User } from '@/types'
+import { ROLE_RANK, type User } from '@/types'
 import { findAccount } from './adminDb'
+import { MOCK_TEAM_LIST, MOCK_TEAMS } from './db'
 
 /** 실패는 결재·CRM 목과 같은 모양이다. 핸들러가 그대로 응답으로 바꾼다. */
 type Failure = { error: string; status: number; code: string }
@@ -28,6 +29,9 @@ interface ProjectRow {
   description: string
   created_by: string
   created_at: string
+  min_role: Project['min_role']
+  allowed_users: string[]
+  allowed_teams: string[]
 }
 
 type TaskRow = Omit<Task, 'assignee'> & { assignee_id: string | null }
@@ -43,6 +47,9 @@ const PROJECTS: ProjectRow[] = [
     description: '전 직원 계정 발급부터 기존 자료 이관까지.',
     created_by: 'u-5',
     created_at: ago(20),
+    min_role: 'member',
+    allowed_users: [],
+    allowed_teams: [],
   },
   {
     id: 'pj-2',
@@ -50,6 +57,20 @@ const PROJECTS: ProjectRow[] = [
     description: '',
     created_by: 'u-4',
     created_at: ago(6),
+    min_role: 'member',
+    allowed_users: [],
+    allowed_teams: [],
+  },
+  {
+    // 열람 범위가 걸린 프로젝트(자물쇠). 임원과 개발팀이 본다.
+    id: 'pj-3',
+    name: '보안 점검',
+    description: '내부 점검 결과와 후속 조치.',
+    created_by: 'u-11',
+    created_at: ago(2),
+    min_role: 'exec',
+    allowed_users: [],
+    allowed_teams: [MOCK_TEAMS.dev.id],
   },
 ]
 
@@ -90,6 +111,31 @@ const nextId = (prefix: string) => `${prefix}-${++serial}`
 
 const person = (id: string): Person => ({ id, name: findAccount(id)?.name ?? '' })
 
+const canChangeAccess = (row: ProjectRow, user: User) =>
+  row.created_by === user.id || user.role === 'exec'
+
+/**
+ * 서버와 같은 열람 판정(백엔드 README 85): 등급이 기준 이상, 만든 사람, 지정한 사람, 내 팀이 지정됨.
+ * 팀은 계정의 지금 소속을 본다(팀을 옮기면 바로 따라 바뀐다).
+ */
+function canSeeProject(row: ProjectRow, user: User): boolean {
+  // 계정이 있으면 그 소속 그대로(팀 없음 null 포함). 세션의 팀으로 내려가지 않는다.
+  const account = findAccount(user.id)
+  const teamId = account ? account.team_id : (user.team?.id ?? null)
+  return (
+    ROLE_RANK[user.role] >= ROLE_RANK[row.min_role] ||
+    row.created_by === user.id ||
+    row.allowed_users.includes(user.id) ||
+    (teamId !== null && row.allowed_teams.includes(teamId))
+  )
+}
+
+/** 못 보는 프로젝트는 없는 것과 같은 404 다(존재를 새게 하지 않는다). */
+const visibleRow = (user: User, id: string) => {
+  const row = PROJECTS.find((p) => p.id === id)
+  return row && canSeeProject(row, user) ? row : undefined
+}
+
 function toProject(row: ProjectRow, user: User): Project {
   const tasks = TASKS.filter((t) => t.project_id === row.id)
   return {
@@ -97,7 +143,9 @@ function toProject(row: ProjectRow, user: User): Project {
     created_by: person(row.created_by),
     task_count: tasks.length,
     done_count: tasks.filter((t) => t.stage === 'done').length,
-    can_delete: row.created_by === user.id || user.role === 'exec',
+    can_delete: canChangeAccess(row, user),
+    allowed_users: [...row.allowed_users],
+    allowed_teams: [...row.allowed_teams],
   }
 }
 
@@ -126,8 +174,31 @@ function cleanProject(input: Partial<ProjectInput>): Partial<ProjectInput> | Fai
     }
     out.description = description
   }
+  if (input.min_role !== undefined) {
+    if (!(['member', 'lead', 'exec'] as unknown[]).includes(input.min_role)) {
+      return invalid('없는 등급입니다.')
+    }
+    out.min_role = input.min_role
+  }
+  for (const key of ['allowed_users', 'allowed_teams'] as const) {
+    const ids: unknown = input[key]
+    if (ids === undefined) continue
+    if (!Array.isArray(ids) || ids.length > ACCESS_MAX) {
+      return invalid(`지정은 ${ACCESS_MAX}개까지 목록으로 보냅니다.`)
+    }
+    const exists =
+      key === 'allowed_users'
+        ? (id: unknown) => !!findAccount(String(id))
+        : (id: unknown) => MOCK_TEAM_LIST.some((t) => t.id === id)
+    if (!ids.every(exists)) {
+      return invalid(key === 'allowed_users' ? '없는 사람입니다.' : '없는 팀입니다.')
+    }
+    out[key] = [...new Set(ids.map(String))]
+  }
   return out
 }
+
+const ACCESS_MAX = 200
 
 function cleanTask(input: Partial<TaskInput>): Partial<TaskInput> | Failure {
   const out: Partial<TaskInput> = {}
@@ -172,20 +243,24 @@ function cleanTask(input: Partial<TaskInput>): Partial<TaskInput> | Failure {
   return out
 }
 
-/** 최근에 만든 것이 위. 전 직원이 모든 프로젝트를 본다. */
+/** 최근에 만든 것이 위. 볼 수 있는 것만 준다. */
 export function listProjects(user: User): Project[] {
-  return [...PROJECTS]
+  return PROJECTS.filter((row) => canSeeProject(row, user))
     .sort((a, b) => b.created_at.localeCompare(a.created_at))
     .map((row) => toProject(row, user))
 }
 
 export function getProject(user: User, id: string): Project | Failure {
-  const row = PROJECTS.find((p) => p.id === id)
+  const row = visibleRow(user, id)
   return row ? toProject(row, user) : notFound('프로젝트를')
 }
 
 export function createProject(user: User, input: ProjectInput): Project | Failure {
-  const clean = cleanProject({ name: input.name ?? '', description: input.description ?? '' })
+  const clean = cleanProject({
+    ...input,
+    name: input.name ?? '',
+    description: input.description ?? '',
+  })
   if ('error' in clean) return clean
   const row: ProjectRow = {
     id: nextId('pj'),
@@ -193,6 +268,9 @@ export function createProject(user: User, input: ProjectInput): Project | Failur
     description: clean.description!,
     created_by: user.id,
     created_at: new Date().toISOString(),
+    min_role: clean.min_role ?? 'member',
+    allowed_users: clean.allowed_users ?? [],
+    allowed_teams: clean.allowed_teams ?? [],
   }
   PROJECTS.push(row)
   return toProject(row, user)
@@ -203,8 +281,16 @@ export function updateProject(
   id: string,
   patch: Partial<ProjectInput>,
 ): Project | Failure {
-  const row = PROJECTS.find((p) => p.id === id)
+  const row = visibleRow(user, id)
   if (!row) return notFound('프로젝트를')
+  const touchesAccess =
+    patch.min_role !== undefined ||
+    patch.allowed_users !== undefined ||
+    patch.allowed_teams !== undefined
+  // 바꿀 수 없는 사람이 범위 칸을 실으면 값이 같아도 403 이고, 같은 요청의 이름 변경도 버린다.
+  if (touchesAccess && !canChangeAccess(row, user)) {
+    return fail(403, 'FORBIDDEN', '만든 사람과 임원만 열람 범위를 바꿀 수 있습니다.')
+  }
   const clean = cleanProject(patch)
   if ('error' in clean) return clean
   Object.assign(row, clean)
@@ -214,8 +300,8 @@ export function updateProject(
 /** 만든 사람과 임원만. 딸린 업무도 같이 지운다. */
 export function deleteProject(user: User, id: string): { ok: true } | Failure {
   const index = PROJECTS.findIndex((p) => p.id === id)
-  if (index < 0) return notFound('프로젝트를')
-  if (PROJECTS[index].created_by !== user.id && user.role !== 'exec') {
+  if (index < 0 || !canSeeProject(PROJECTS[index], user)) return notFound('프로젝트를')
+  if (!canChangeAccess(PROJECTS[index], user)) {
     return fail(403, 'FORBIDDEN', '만든 사람과 임원만 지울 수 있습니다.')
   }
   PROJECTS.splice(index, 1)
@@ -225,13 +311,17 @@ export function deleteProject(user: User, id: string): { ok: true } | Failure {
   return { ok: true }
 }
 
-export function listTasks(projectId: string): Task[] | Failure {
-  if (!PROJECTS.some((p) => p.id === projectId)) return notFound('프로젝트를')
+export function listTasks(user: User, projectId: string): Task[] | Failure {
+  if (!visibleRow(user, projectId)) return notFound('프로젝트를')
   return TASKS.filter((t) => t.project_id === projectId).map(toTask)
 }
 
-export function createTask(projectId: string, input: Partial<TaskInput>): Task | Failure {
-  if (!PROJECTS.some((p) => p.id === projectId)) return notFound('프로젝트를')
+export function createTask(
+  user: User,
+  projectId: string,
+  input: Partial<TaskInput>,
+): Task | Failure {
+  if (!visibleRow(user, projectId)) return notFound('프로젝트를')
   const clean = cleanTask({ ...input, title: input.title ?? '' })
   if ('error' in clean) return clean
   const row: TaskRow = {
@@ -256,8 +346,14 @@ const reversed = (row: Pick<TaskRow, 'start_date' | 'due_date'>) =>
   !!row.start_date && !!row.due_date && row.start_date > row.due_date
 const reversedFailure = invalid('시작일이 마감일보다 늦습니다.')
 
-export function updateTask(id: string, patch: Partial<TaskInput>): Task | Failure {
+/** 못 보는 프로젝트의 업무도 404 다. */
+const visibleTask = (user: User, id: string) => {
   const row = TASKS.find((t) => t.id === id)
+  return row && visibleRow(user, row.project_id) ? row : undefined
+}
+
+export function updateTask(user: User, id: string, patch: Partial<TaskInput>): Task | Failure {
+  const row = visibleTask(user, id)
   if (!row) return notFound('업무를')
   const clean = cleanTask(patch)
   if ('error' in clean) return clean
@@ -266,9 +362,9 @@ export function updateTask(id: string, patch: Partial<TaskInput>): Task | Failur
   return toTask(row)
 }
 
-export function deleteTask(id: string): { ok: true } | Failure {
-  const index = TASKS.findIndex((t) => t.id === id)
-  if (index < 0) return notFound('업무를')
-  TASKS.splice(index, 1)
+export function deleteTask(user: User, id: string): { ok: true } | Failure {
+  const row = visibleTask(user, id)
+  if (!row) return notFound('업무를')
+  TASKS.splice(TASKS.indexOf(row), 1)
   return { ok: true }
 }

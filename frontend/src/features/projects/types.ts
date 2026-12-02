@@ -1,4 +1,5 @@
 import type { ConfirmOptions } from '@/components/ui/confirm'
+import { MIN_ROLE_LABEL } from '@/features/docs/tree'
 import type { Schema } from '@/types'
 
 /** 협업 공간(프로젝트 칸반보드)의 타입. 모양은 서버 계약에서 끌어오고, 화면 라벨과 길이 상한만 여기 둔다. */
@@ -57,3 +58,57 @@ export const deleteTaskConfirm = (task: Task): ConfirmOptions => ({
 // 서버는 이름·제목 말고는 기본값을 채워 주지만, 화면은 늘 전부 보낸다.
 export type ProjectInput = Required<Schema<'ProjectIn'>>
 export type TaskInput = Required<Schema<'TaskIn'>>
+
+type Access = Pick<ProjectInput, 'min_role' | 'allowed_users' | 'allowed_teams'>
+
+/**
+ * 프로젝트 열람 범위(백엔드 README 85)의 한 줄 설명. 등급이 전원이면 `null`(제한 없음).
+ * 목록·보드의 자물쇠와 고칠 수 없는 사람이 보는 수정 창이 같이 쓴다.
+ */
+export function projectAccessLabel(project: Access): string | null {
+  if (project.min_role === 'member') return null
+  const teams = project.allowed_teams.length
+  const people = project.allowed_users.length
+  const extra = [teams && `팀 ${teams}`, people && `사람 ${people}`].filter(Boolean).join(' · ')
+  return `열람: ${MIN_ROLE_LABEL[project.min_role]}${extra ? ` + 지정한 ${extra}` : ''}`
+}
+
+const sorted = (ids: string[]) => [...new Set(ids)].sort()
+
+/**
+ * 폼에서 보낼 값. 등급이 전원이면 팀·사람 지정은 뜻이 없어 비운다(폴더 `folderAccessChange` 와 같은
+ * 규칙). 지정은 전체 교체라 화면 명단에 없는 사람·팀도 실려 와야 지워지지 않는다.
+ */
+export function projectInput(fields: ProjectInput): ProjectInput {
+  const open = fields.min_role === 'member'
+  return {
+    name: fields.name.trim(),
+    description: fields.description.trim(),
+    min_role: fields.min_role,
+    allowed_users: open ? [] : sorted(fields.allowed_users),
+    allowed_teams: open ? [] : sorted(fields.allowed_teams),
+  }
+}
+
+/**
+ * 고치기에서 서버에 보낼 칸만. `project` 는 창을 연 때의 값이다. 열람 범위 칸은 `can_delete`(만든
+ * 사람·임원)일 때만 비교한다. 바꿀 수 없는 사람이 범위 칸을 실으면 값이 같아도 403 이라 이름만
+ * 고치는 저장이 통째로 거절된다.
+ */
+export function projectPatch(project: Project, fields: ProjectInput): Partial<ProjectInput> {
+  const patch: Partial<ProjectInput> = {}
+  const next = projectInput(fields)
+  if (next.name !== project.name) patch.name = next.name
+  if (next.description !== project.description) patch.description = next.description
+  if (!project.can_delete) return patch
+  if (next.min_role !== project.min_role) patch.min_role = next.min_role
+  // 전원 그대로면 지정은 뜻이 없다. 저장된 값에 지정이 남아 있어도(API 로 만든 것) 건드리지 않는다.
+  if (next.min_role === 'member' && project.min_role === 'member') return patch
+  if (next.allowed_users.join() !== sorted(project.allowed_users).join()) {
+    patch.allowed_users = next.allowed_users
+  }
+  if (next.allowed_teams.join() !== sorted(project.allowed_teams).join()) {
+    patch.allowed_teams = next.allowed_teams
+  }
+  return patch
+}

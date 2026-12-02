@@ -630,10 +630,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 프로젝트 목록 — 전 직원, 최근에 만든 것부터 (04 밖, README 40) */
+        /** 프로젝트 목록 — 내가 볼 수 있는 것만(README 85), 최근에 만든 것부터 (04 밖, README 40) */
         get: operations["list_projects_api_projects_get"];
         put?: never;
-        /** 프로젝트 만들기 {name, description?} */
+        /** 프로젝트 만들기 {name, description?, min_role?, allowed_users?, allowed_teams?} */
         post: operations["create_project_api_projects_post"];
         delete?: never;
         options?: never;
@@ -656,7 +656,7 @@ export interface paths {
         delete: operations["delete_project_api_projects__id__delete"];
         options?: never;
         head?: never;
-        /** 프로젝트 고치기 {name?, description?} */
+        /** 프로젝트 고치기 {name?, description?} · 열람 범위 {min_role?, allowed_users?, allowed_teams?} 는 만든 사람·임원만(403) */
         patch: operations["update_project_api_projects__id__patch"];
         trace?: never;
     };
@@ -4605,6 +4605,16 @@ export interface components {
              * @default
              */
             description: string;
+            /**
+             * Min Role
+             * @default member
+             * @enum {string}
+             */
+            min_role: "member" | "lead" | "exec";
+            /** Allowed Users */
+            allowed_users?: string[];
+            /** Allowed Teams */
+            allowed_teams?: string[];
         };
         /** ProjectOut */
         ProjectOut: {
@@ -4629,6 +4639,15 @@ export interface components {
             done_count: number;
             /** Can Delete */
             can_delete: boolean;
+            /**
+             * Min Role
+             * @enum {string}
+             */
+            min_role: "member" | "lead" | "exec";
+            /** Allowed Users */
+            allowed_users: string[];
+            /** Allowed Teams */
+            allowed_teams: string[];
         };
         /** ProjectPatch */
         ProjectPatch: {
@@ -4636,6 +4655,12 @@ export interface components {
             name?: string | null;
             /** Description */
             description?: string | null;
+            /** Min Role */
+            min_role?: ("member" | "lead" | "exec") | null;
+            /** Allowed Users */
+            allowed_users?: string[] | null;
+            /** Allowed Teams */
+            allowed_teams?: string[] | null;
         };
         /** RangeOut */
         RangeOut: {

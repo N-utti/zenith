@@ -1,6 +1,6 @@
 import { useState, type DragEvent } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { Lock, Pencil, Plus, Trash2 } from 'lucide-react'
 import { askConfirm } from '@/components/ui/confirm'
 import { BackLink } from '@/components/ui/BackLink'
 import { Badge } from '@/components/ui/Badge'
@@ -25,6 +25,7 @@ import {
   deleteProjectConfirm,
   deleteTaskConfirm,
   personName,
+  projectAccessLabel,
   TASK_STAGES,
   type Task,
   type TaskStage,
@@ -78,25 +79,33 @@ export function ProjectBoardPage() {
   const navigate = useNavigate()
   const toast = useToast()
   const project = useProject(projectId)
+  // 보드·일정과 같은 키라 요청은 한 번이다. 여기서는 404 만 본다.
+  const tasks = useTasks(projectId)
   const remove = useDeleteProject()
   const [dialog, setDialog] = useState<Dialog | null>(null)
   // 보기는 주소에 둔다. 새로고침해도 뒤로 가기를 해도 그 자리다(관리자 탭과 같은 규약).
   const [params, setParams] = useSearchParams()
+  // 남이 범위를 좁히거나 지우면 다시 읽기가 404 다. react-query 는 그래도 옛 `data` 를 남기므로
+  // 데이터가 있어도 404 면 보드를 걷는다. 안 그러면 카드를 끌 때마다 404 토스트만 쌓인다.
+  const gone = [project.error, tasks.error].some(
+    (err) => err instanceof ApiError && err.status === 404,
+  )
 
   if (project.isPending) return <SkeletonRows rows={4} />
-  if (!project.data) {
+  if (!project.data || gone) {
     return (
       <>
         <BackLink to="/projects">협업 공간</BackLink>
         <p className="text-danger py-8 text-center text-sm">
-          {project.error instanceof ApiError && project.error.status === 404
-            ? '없거나 삭제된 프로젝트입니다.'
+          {gone
+            ? '프로젝트가 없거나 볼 수 없습니다.'
             : '프로젝트를 불러오지 못했습니다.'}
         </p>
       </>
     )
   }
   const data = project.data
+  const access = projectAccessLabel(data)
 
   const onDelete = async () => {
     if (!(await askConfirm(deleteProjectConfirm(data)))) return
@@ -132,8 +141,15 @@ export function ProjectBoardPage() {
           </>
         }
       />
-      <div className="mb-4 max-w-sm">
-        <ProjectProgress project={data} />
+      <div className="mb-4 flex max-w-sm items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <ProjectProgress project={data} />
+        </div>
+        {access && (
+          <Lock role="img" aria-label={access} className="text-subtle size-3.5 shrink-0">
+            <title>{access}</title>
+          </Lock>
+        )}
       </div>
       <Tabs
         items={VIEWS}
