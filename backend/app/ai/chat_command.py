@@ -376,6 +376,7 @@ async def reply(
                     acl_user=bot,
                     data_via="chat_command",
                     data_channel=channel_id,
+                    by_name=True,
                 ):
                     if kind == "status":
                         last_round.clear()

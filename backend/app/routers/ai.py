@@ -1138,6 +1138,7 @@ async def _turns(
     data_via: str = "ai",  # 열람 도구 감사용 경로 이름
     data_channel: uuid.UUID
     | None = None,  # 채팅 /ai 가 답을 올릴 방 — 자료실·파일 읽기를 그 방으로 묶는다
+    by_name: bool = False,  # open_by_name 을 준다(README 83) — 대화(/ai/chat·채팅 /ai)만. 팩트체크·근거 달기엔 필요 없다
 ) -> AsyncIterator[tuple[str, str]]:
     """도구 라운드(README 42) — 모델 턴을 받고, search_knowledge 호출을 질문자 권한으로 실행해 결과를 되돌리기를
     최대 MAX_TOOL_ROUNDS 번. 글 토큰은 `parts` 에 쌓고 ('token', 글)·('status', 글) 로 흘린다. `/ai/chat`(SSE)과
@@ -1146,7 +1147,8 @@ async def _turns(
     # 지금 sources 에 있는 문서 카드는 전부 블록(규정·참고 문서)에서 온 것 — 전문이 이미 프롬프트에 있다
     read_ids: set[uuid.UUID] = {c.doc_id for c in sources if c.type == "doc" and c.doc_id}
     # 웹 검색이 켜진 요청엔 전문 읽기·이름으로 열기 없음(전문이 검색어로 새지 않게)
-    read_tool = [] if web_urls is not None else [READ_TOOL, NAME_TOOL]
+    by_name = by_name and web_urls is None
+    read_tool = [] if web_urls is not None else [READ_TOOL, *([NAME_TOOL] if by_name else [])]
     make_tool = [MAKE_TOOL] if maker is not None else []
     if doc_maker is not None:
         make_tool.append(DOC_TOOL)
@@ -1195,7 +1197,7 @@ async def _turns(
         results = []
         for i, call in enumerate(turn_end.calls):
             is_read = call.name == READ_TOOL["name"]
-            is_name = call.name == NAME_TOOL["name"] and web_urls is None
+            is_name = by_name and call.name == NAME_TOOL["name"]
             is_make = maker is not None and call.name == MAKE_TOOL["name"]
             is_doc = doc_maker is not None and call.name == DOC_TOOL["name"]
             is_data = call.name in with_data
@@ -1464,6 +1466,7 @@ async def chat(
                     doc_maker=partial(_make_doc, user, folder_id, body.message),
                     with_data=data_tools.NAMES,
                     data_via="ai.chat",
+                    by_name=True,
                 )
             ) as turns:
                 async for kind, text in turns:

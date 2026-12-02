@@ -182,3 +182,27 @@ async def test_open_by_name_edges(
     SearchingProvider.turns = []
     await _chat(client, "긴 이름")
     assert seen and max(seen) == ai.NAME_MAX_CHARS
+
+
+async def test_open_by_name_is_only_for_conversations(
+    app: FastAPI, client: AsyncClient, users: Users, app_db, monkeypatch
+) -> None:
+    """팩트체크·근거 달기에는 이 도구를 주지 않고, 모델이 이름을 지어 불러도 실행하지 않는다."""
+    from .conftest import csrf
+    from .test_ai_check import Checking
+
+    share_scope(monkeypatch, app_db)
+    await _knowledge(app_db, users)
+    await login(client, "sujin@zenith.co.kr")
+
+    class Peek(Checking):
+        async def stream(self, **kw):
+            SearchingProvider.tools_seen.append(kw.get("tools"))
+            async for item in Checking.stream(self, **kw):
+                yield item
+
+    app.dependency_overrides[get_provider] = Peek
+    SearchingProvider.tools_seen = []
+    r = await client.post("/api/ai/check", json={"text": "연차는 15일"}, headers=csrf(client))
+    assert r.status_code == 200, r.text
+    assert "open_by_name" not in [t["name"] for t in SearchingProvider.tools_seen[0]]
