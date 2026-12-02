@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { AiMarkdown } from '@/features/ai/AiMarkdown'
@@ -7,13 +8,13 @@ import { markdownToHtml } from '@/features/ai/markdownToHtml'
 import { ExcludedNote, SourceCard } from '@/features/ai/SourcesPanel'
 import { ApiError, api } from '@/lib/api'
 import type { Schema } from '@/types'
+import { type DocAction, GROUNDED_ACTIONS, QUICK_ACTIONS } from './aiActions'
+import { docKeys } from './api'
 import { OPEN_INLINE_AI_EVENT } from './editorBlocks'
 import { changedSentences, citedSentences, type DraftItem, replaceSentence } from './groundedDraft'
 import { parseMarkdownTable, tableToHtml } from './markdownTable'
 import { blocksToHtml, type DocTemplate, TEMPLATE_BLOCKS } from './templateBlocks'
 
-/** 04 §8 `POST /ai/doc-action` 의 `action`. 자유 프롬프트는 계약에 없다. */
-type DocAction = Schema<'DocActionIn'>['action']
 type Citation = Schema<'Citation'>
 
 const TEMPLATES: { id: DocTemplate; label: string }[] = [
@@ -22,22 +23,6 @@ const TEMPLATES: { id: DocTemplate; label: string }[] = [
   { id: 'notice', label: '공지' },
 ]
 
-const QUICK_ACTIONS: { id: DocAction; label: string }[] = [
-  { id: 'summarize', label: '요약' },
-  { id: 'continue', label: '이어쓰기' },
-  { id: 'polish', label: '문장 다듬기' },
-  { id: 'table', label: '표로 정리' },
-  { id: 'translate', label: '번역' },
-]
-
-/**
- * 근거 동작(백엔드 #385). 규정 전문·사내 자료를 근거로 대고 각주 카드(`citations`)를 준다.
- * 초안이 문서 전체를 다시 쓴 평문이라 삽입하지 않고 문장 단위로 보여 준다(groundedDraft.ts).
- */
-const GROUNDED_ACTIONS: { id: 'cite' | 'conform'; label: string }[] = [
-  { id: 'cite', label: '근거 달기' },
-  { id: 'conform', label: '규정에 맞게 수정' },
-]
 const isGrounded = (action: DocAction): action is 'cite' | 'conform' =>
   action === 'cite' || action === 'conform'
 
@@ -70,6 +55,7 @@ export function InlineAiPopover({
   /** 본문에서 그 글을 찾아 간다. 못 찾으면 `false`(DocWorkspace 의 `jumpToText`). */
   onJump: (text: string) => boolean
 }) {
+  const qc = useQueryClient()
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState({ top: 0, left: 0 })
   const [draft, setDraft] = useState<string | null>(null)
@@ -204,13 +190,16 @@ export function InlineAiPopover({
   }
 
   const generate = (action: DocAction) =>
-    run({ action }, () =>
+    run({ action }, async () => {
       // block_id 는 보내지 않는다. 블록 id 는 댓글 단 블록에만 있다(blockId.ts). 서버는 문서 전체를 본다.
-      api<Schema<'DocActionOut'>>('/ai/doc-action', {
+      const out = await api<Schema<'DocActionOut'>>('/ai/doc-action', {
         method: 'POST',
         body: JSON.stringify({ doc_id: docId, action }),
-      }),
-    )
+      })
+      // 서버가 이 답을 AI 기록에 남겼다. 다음에 기록 탭을 열면 새로 받는다.
+      void qc.invalidateQueries({ queryKey: docKeys.aiUses(docId) })
+      return out
+    })
 
   /**
    * 문서 템플릿. 빈 문서를 형식부터 채우는 자리다. 고정 문안이라 서버를 부르지 않는다(templateBlocks.ts).

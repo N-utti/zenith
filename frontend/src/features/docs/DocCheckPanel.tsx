@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { Editor } from '@tiptap/react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ScanSearch } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -8,6 +8,7 @@ import { Checkbox } from '@/components/ui/Checkbox'
 import { ExcludedNote, SourceCard } from '@/features/ai/SourcesPanel'
 import { ApiError, api } from '@/lib/api'
 import type { Schema } from '@/types'
+import { docKeys } from './api'
 
 type Claim = Schema<'Claim'>
 type CheckResult = Schema<'CheckOut'> & { truncated: boolean }
@@ -59,6 +60,7 @@ export function DocCheckPanel({
    * 서버 배포 스위치가 꺼져 있으면 422 문구가 그대로 뜨고 체크도 끈다(스위치 상태를 알려 주는 API 는 없다).
    */
   const [web, setWeb] = useState(false)
+  const qc = useQueryClient()
   const check = useMutation({
     mutationFn: async (web: boolean): Promise<CheckResult> => {
       const text = editor?.getText().trim() ?? ''
@@ -72,6 +74,8 @@ export function DocCheckPanel({
     onSuccess: (out) => {
       setResult(out)
       setWeb(false)
+      // 서버가 검사 결과를 AI 기록에 남겼다.
+      void qc.invalidateQueries({ queryKey: docKeys.aiUses(docId) })
     },
     onError: (err, web) => {
       if (web && err instanceof ApiError && err.message === WEB_OFF) setWeb(false)

@@ -37,6 +37,8 @@ export function DocAskPanel({
   const qc = useQueryClient()
   const mutate = (vars: Parameters<typeof ask.mutate>[0]) =>
     ask.mutate(vars, {
+      // 서버가 답을 AI 기록에 남겼다. 공용 훅(`useAsk`)은 `/ai` 도 써서 여기서 비운다.
+      onSuccess: () => void qc.invalidateQueries({ queryKey: docKeys.aiUses(docId) }),
       onError: (error) => {
         if (rejected(error)) void qc.invalidateQueries({ queryKey: docKeys.detail(docId) })
       },

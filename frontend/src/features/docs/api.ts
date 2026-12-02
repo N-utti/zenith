@@ -3,6 +3,7 @@ import { api, ApiError } from '@/lib/api'
 import { useWithoutPending } from '@/lib/deferDelete'
 import { queryClient } from '@/lib/queryClient'
 import { meQueryKey } from '@/features/auth/queries'
+import type { Schema } from '@/types'
 import type { TreeItem } from './tree'
 import type {
   DocComment,
@@ -21,6 +22,7 @@ export const docKeys = {
   detail: (docId: string) => ['documents', docId] as const,
   comments: (docId: string) => ['documents', docId, 'comments'] as const,
   versions: (docId: string) => ['documents', docId, 'versions'] as const,
+  aiUses: (docId: string) => ['documents', docId, 'ai-uses'] as const,
   /** 버전 하나의 스냅샷. 목록 키 아래에 두면 새 버전이 저장될 때마다 같이 버려진다. */
   snapshot: (docId: string, versionId: string) =>
     ['documents', docId, 'snapshot', versionId] as const,
@@ -401,6 +403,14 @@ export function useComments(docId: string) {
   return useQuery({
     queryKey: docKeys.comments(docId),
     queryFn: () => api<{ items: DocComment[] }>(`/docs/${docId}/comments`),
+  })
+}
+
+/** 이 문서에서 AI 를 쓴 기록(백엔드 README 82). 남의 것은 `question`·`result` 가 `null` 로 온다. */
+export function useAiUses(docId: string) {
+  return useQuery({
+    queryKey: docKeys.aiUses(docId),
+    queryFn: () => api<Schema<'DocUsesOut'>>(`/docs/${docId}/ai-uses`),
   })
 }
 

@@ -47,6 +47,7 @@ import {
 import { BlockComments } from './BlockComments'
 import { anchorBlock, flashBlock, flashElement } from './blockId'
 import { CommentPanel } from './CommentPanel'
+import { DocAiUsesPanel } from './DocAiUsesPanel'
 import { DocAskPanel } from './DocAskPanel'
 import { DocCheckPanel } from './DocCheckPanel'
 import { DocBreadcrumb } from './DocBreadcrumb'
@@ -174,6 +175,7 @@ function DocSidebar({
     { key: 'versions', label: '버전 기록' },
     { key: 'ask', label: 'AI 질문' },
     { key: 'check', label: '팩트체크' },
+    { key: 'uses', label: 'AI 기록' },
   ]
   const height = usePanelHeight()
   const asideRef = useRef<HTMLElement>(null)
@@ -444,7 +446,9 @@ function DocSidebar({
               <span className="bg-line-strong h-1 w-9 rounded-full" />
             </button>
             <div className="border-line flex border-b">
-              <div role="tablist" className="flex">
+              {/* 탭 다섯이 좁은 패널(320px)에 다 안 들어가면 줄바꿈 없이 가로로 밀린다. 손가락 기기는 다 펼친
+                  동안만 밀 수 있다(그 전에는 패널 끌기가 손짓을 가져간다, touch-none). */}
+              <div role="tablist" className="flex min-w-0 overflow-x-auto">
                 {TABS.map(({ key, label }) => (
                   <button
                     key={key}
@@ -489,7 +493,7 @@ function DocSidebar({
                 type="button"
                 aria-expanded={open}
                 aria-controls="doc-side-panel"
-                aria-label="댓글·버전 기록·AI 질문·팩트체크 패널"
+                aria-label="댓글·버전 기록·AI 질문·팩트체크·AI 기록 패널"
                 onClick={() => {
                   if (open) onCollapse()
                   onOpenChange(!open)
@@ -526,7 +530,7 @@ function DocSidebar({
   )
 }
 
-type SidebarTab = 'comments' | 'versions' | 'ask' | 'check'
+type SidebarTab = 'comments' | 'versions' | 'ask' | 'check' | 'uses'
 
 /**
  * 이보다 덜 움직였으면 끈 게 아니라 누른 것이다(탭 바꾸기·접기가 그대로 돈다). 손가락 탭은 10px 안팎 흔들려도
@@ -1421,6 +1425,8 @@ function DocSurface({
           >
             {tab === 'comments' ? (
               <CommentPanel docId={meta.id} editor={editor} onJump={jumpToBlock} />
+            ) : tab === 'uses' ? (
+              <DocAiUsesPanel docId={meta.id} />
             ) : tab === 'ask' || tab === 'check' ? null : (
               <>
                 {previewError && (
