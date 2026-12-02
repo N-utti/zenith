@@ -1021,9 +1021,15 @@ async def test_tree_order(client: AsyncClient, users: Users, app_db) -> None:
     )
     assert r.json()["sort"] == 0
 
-    # 거절 — 다른 폴더의 것, 겹쳐 적은 것, 최상위의 문서, 못 보는 폴더(안·밖), 없는 부모. 하나라도 틀리면 아무것도 안 바뀐다
+    # 거절 — 다른 폴더의 것, 겹쳐 적은 것, 휴지통 문서, 최상위의 문서, 못 보는 폴더(안·밖), 없는 부모.
+    # 하나라도 틀리면 아무것도 안 바뀐다(문서도 폴더도)
+    gone = await _doc(client, root.id, "버릴 것")
+    r = await client.delete(f"/api/docs/{gone['id']}", headers=csrf(client))
+    assert r.status_code == 204
     nowhere = "00000000-0000-0000-0000-000000000000"
     for bad in (
+        {"parent_id": here, "docs": [ga["id"], gone["id"]]},
+        {"parent_id": here, "folders": [a["id"]], "docs": [ga["id"], da["id"]]},
         {"parent_id": here, "docs": [ga["id"], da["id"]]},
         {"parent_id": here, "docs": [ga["id"], ga["id"]]},
         {"parent_id": here, "folders": [b["id"]]},
@@ -1035,6 +1041,14 @@ async def test_tree_order(client: AsyncClient, users: Users, app_db) -> None:
     ):
         assert await order(**bad) == 422, bad
     assert (await tree())[1] == ["라", "안", "나", "가"]
+    t = (await client.get("/api/tree")).json()
+    assert {f["title"]: f["sort"] for f in t["folders"] if f["id"] == a["id"]} == {"A": 2}
+    # 빈 요청은 204 지만 감사에 남지 않는다
+    assert await order(parent_id=here) == 204 and await order(parent_id=None) == 204
+    count = await app_db.scalar(
+        select(func.count()).select_from(AuditEvent).where(AuditEvent.kind == "docs.reordered")
+    )
+    assert count == 2
 
     # 최상위 — 볼 사람으로 지정받은 남의 개인 폴더는 적어도 자리를 안 바꾼다
     assert await order(parent_id=None, folders=[mine["id"], here]) == 204
@@ -1042,4 +1056,12 @@ async def test_tree_order(client: AsyncClient, users: Users, app_db) -> None:
     assert {f["title"]: f["sort"] for f in t["folders"] if f["parent_id"] is None} == {
         "내 것": 0,
         "회사 위키": 2,
+    }
+    # 주인은 자기 개인 폴더의 자리를 바꾼다
+    await login(client, "jaeho@zenith.co.kr")
+    assert await order(parent_id=None, folders=[here, mine["id"]]) == 204
+    t = (await client.get("/api/tree")).json()
+    assert {f["title"]: f["sort"] for f in t["folders"] if f["parent_id"] is None} == {
+        "회사 위키": 1,
+        "내 것": 2,
     }
