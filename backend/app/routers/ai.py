@@ -1250,10 +1250,11 @@ async def chat(
                 )
                 s.add(answer)
                 await s.commit()
-            if scope_doc is not None:  # 문서의 「AI 질문」 — 그 문서의 기록에 남긴다(README 82)
-                await _record_doc_use(scope_doc, user.id, "ask", answer_text, body.message)
             job.push("citations", [c.model_dump(mode="json") for c in citations])
             job.push("done", {"message_id": str(answer.id), "session_id": str(session_id)})
+            # 문서의 「AI 질문」 — 그 문서의 기록에 남긴다(README 82). 답을 다 내보낸 뒤에(기록이 화면을 붙잡지 않게)
+            if scope_doc is not None:
+                await _record_doc_use(scope_doc, user.id, "ask", answer_text, body.message)
         except LLMError as e:
             log.warning("AI 답변 실패 %s session=%s: %s", e.code, session_id, e.detail)
             job.push("error", {"detail": e.detail, "code": e.code})
@@ -1575,7 +1576,8 @@ async def _record_doc_use(
                     user_id=user_id,
                     kind=kind,
                     question=question[:DOC_USE_RESULT_MAX] if question else None,
-                    result=result[:DOC_USE_RESULT_MAX],
+                    # 각주 표식 [[n]] 은 벗긴다 — 짝이 되는 근거 카드를 저장하지 않아 번호만 남는다(리뷰)
+                    result=_CITE_RE.sub("", result)[:DOC_USE_RESULT_MAX],
                     created_at=datetime.now(UTC),  # DB now() 가 아니라 앱 시각(목록 순서)
                 )
             )
@@ -1661,9 +1663,8 @@ async def doc_action(
     # 문서는 폴더 열람 권한(README 57)을 따른다 — 있는지와 휴지통만 본다. 본문은 /yjs 릴레이가 저장한 평문.
     doc = await _get_doc(db, body.doc_id, body=True, user=user)
     title, text = doc.title, doc.text_cache or ""
-    user_id = (
-        user.id
-    )  # 아래 rollback 이 ORM 객체를 만료시킨다 — 기록(README 82)에 쓸 값은 먼저 꺼낸다
+    # 아래 rollback 이 ORM 객체를 만료시킨다 — 기록(README 82)에 쓸 값은 먼저 꺼낸다
+    user_id = user.id
     if body.action in GROUNDED_PROMPTS:
         # 근거 경로(README 48): 규정 전문·검색 도구와 함께, 결과의 [[n]] 을 카드로. 상한·시간·스로틀은 팩트체커와 같다.
         await check_throttle(

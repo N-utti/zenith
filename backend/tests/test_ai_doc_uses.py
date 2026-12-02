@@ -1,16 +1,18 @@
 """문서 안 AI 사용 기록 (README 82) — 요약·AI 질문·팩트체크가 그 문서의 기록에 남고, 결과 글은 쓴 사람만 본다."""
 
 import uuid
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.ai.provider import get_provider
-from app.models import AiDocUse
+from app.models import AiDocUse, Folder
+from app.routers import ai
 
 from .conftest import Users, csrf, login
-from .test_ai import EchoProvider, _chat, _doc_with_text, share_scope
+from .test_ai import BrokenProvider, EchoProvider, _chat, _doc_with_text, share_scope
 from .test_ai_check import Checking
 from .test_ai_rules import Answering, _reset
 
@@ -49,7 +51,7 @@ async def test_doc_ai_uses_are_listed_and_results_stay_with_the_author(
     assert [u["kind"] for u in mine] == ["check", "ask", "summarize"]  # 최근 것부터
     assert all(u["mine"] and u["user"]["name"] == "김수진" for u in mine)
     assert mine[2]["result"] == EchoProvider.reply and mine[2]["question"] is None
-    assert mine[1]["question"] == "배포 언제야?" and mine[1]["result"] == Answering.answer
+    assert mine[1]["question"] == "배포 언제야?"
     assert (
         mine[0]["result"].startswith("[") and "] " in mine[0]["result"]
     )  # 「[불일치] 주장 (설명)」 줄
@@ -65,9 +67,44 @@ async def test_doc_ai_uses_are_listed_and_results_stay_with_the_author(
     assert all(u["result"] is None and u["question"] is None for u in theirs)
     # 없는 문서는 문서와 같은 404
     assert (await client.get(f"/api/docs/{uuid.uuid4()}/ai-uses")).status_code == 404
-    # 실패한 요청은 남지 않는다
+    # 공급자가 실패한 요청은 남지 않는다
+    app.dependency_overrides[get_provider] = BrokenProvider
     r = await client.post(
-        "/api/ai/doc-action", json={"doc_id": doc_id, "action": "x"}, headers=csrf(client)
+        "/api/ai/doc-action", json={"doc_id": doc_id, "action": "summarize"}, headers=csrf(client)
     )
-    assert r.status_code == 422
+    assert r.status_code == 503
     assert len((await app_db.execute(select(AiDocUse))).all()) == 3
+    # 각주 표식은 벗겨서 남는다(근거 카드를 저장하지 않는다)
+    assert "[[" not in mine[1]["result"] and "[[" in Answering.answer
+
+    # 기록을 못 남겨도 AI 답은 나간다
+    app.dependency_overrides[get_provider] = EchoProvider
+
+    @asynccontextmanager
+    async def broken():
+        raise RuntimeError("db down")
+        yield
+
+    monkeypatch.setattr(ai, "session_scope", broken)
+    r = await client.post(
+        "/api/ai/doc-action", json={"doc_id": doc_id, "action": "polish"}, headers=csrf(client)
+    )
+    assert r.status_code == 200 and r.json()["draft"] == EchoProvider.reply
+
+
+async def test_doc_ai_uses_follow_the_documents_folder_permission(
+    app: FastAPI, client: AsyncClient, users: Users, app_db
+) -> None:
+    """목록은 문서를 볼 수 있는 사람만 — 등급 폴더의 문서는 403(문서와 같다), 휴지통에 있으면 404."""
+    doc = await _doc_with_text(app_db, "임원 회의록")
+    doc_id, folder_id = str(doc.id), doc.folder_id
+    app_db.add(AiDocUse(doc_id=doc.id, user_id=users.exec.id, kind="summarize", result="요약"))
+    await app_db.execute(update(Folder).where(Folder.id == folder_id).values(min_role="exec"))
+    await app_db.commit()
+    await login(client, "sujin@zenith.co.kr")
+    r = await client.get(f"/api/docs/{doc_id}/ai-uses")
+    assert (r.status_code, r.json()["code"]) == (403, "FORBIDDEN")
+    await login(client, "jaeho@zenith.co.kr")
+    assert [u["result"] for u in await _uses(client, doc_id)] == ["요약"]
+    assert (await client.delete(f"/api/docs/{doc_id}", headers=csrf(client))).status_code == 204
+    assert (await client.get(f"/api/docs/{doc_id}/ai-uses")).status_code == 404
