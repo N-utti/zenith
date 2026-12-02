@@ -83,8 +83,13 @@ async def _verify_credentials(db: AsyncSession, email: str, password: str) -> Us
     # 해시 검증(argon2, 수십 ms·64MiB)을 기다리는 동안 DB 커넥션을 쥐지 않는다 — 동시 로그인 15건이 풀(5+10)을 다 쓰면
     # 다른 API 가 전부 멈춘다(보안 점검 2026-12-02). 읽기만 했으니 커밋은 커넥션을 돌려주는 일뿐이다
     await db.commit()
-    ok = await verify_password_async(password, user.pw_hash if user else _DUMMY_HASH)
-    return user if user is not None and ok else None
+    checked = user.pw_hash if user else _DUMMY_HASH
+    ok = await verify_password_async(password, checked)
+    if user is None or not ok:
+        return None
+    # 검증하는 사이 비밀번호가 재설정됐거나 계정이 꺼졌으면 옛 값으로 세션을 내주지 않는다(Codex 리뷰) — 다시 읽는다
+    await db.refresh(user)
+    return user if user.pw_hash == checked else None
 
 
 async def _open_session(db: AsyncSession, request: Request, response: Response, user: User) -> None:

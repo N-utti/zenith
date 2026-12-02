@@ -461,7 +461,7 @@ async def test_role_downgrade_closes_socket_on_recheck(
 ) -> None:
     """등급을 내리면 등급 폴더 문서에 열려 있던 소켓도 다음 재검증에서 닫힌다(보안 점검 2026-12-02).
     접속 때 읽은 등급으로 판정하면 끊길 때까지 계속 읽고 쓴다."""
-    from app.models import User
+    from app.models import AuditEvent, User
     from app.realtime import yjs as mod
 
     monkeypatch.setattr(mod, "REAUTH_INTERVAL", timedelta(seconds=0.3))
@@ -483,6 +483,10 @@ async def test_role_downgrade_closes_socket_on_recheck(
             await app_db.flush()
             await expect_close(ws, 4403)
         await rooms_empty()
+        denied = (
+            await app_db.execute(select(AuditEvent).where(AuditEvent.kind == "acl.denied"))
+        ).scalar_one()
+        assert str(denied.target_id) == doc_id and denied.detail == {"path": "/api/yjs"}
 
 
 async def test_title_projection_does_not_undo_tree_rename(

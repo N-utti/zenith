@@ -418,6 +418,15 @@ async def yjs_endpoint(websocket: WebSocket, doc_id: uuid.UUID) -> None:
                         room.locked = bool(
                             await db.scalar(select(Document.locked).where(Document.id == doc_id))
                         )
+                        if not allowed:  # 핸드셰이크의 거부와 같이 남긴다(Codex 리뷰)
+                            audit.record(
+                                db,
+                                "acl.denied",
+                                actor_id=user.id,
+                                target_id=doc_id,
+                                detail={"path": "/api/yjs"},
+                            )
+                            await db.commit()
                 except ApiError:
                     raise
                 except Exception as e:  # noqa: BLE001 — DB 가 잠깐 끊김. 핸드셰이크와 같은 1013 으로(#340)
