@@ -1244,7 +1244,9 @@ async def chat(
             log.exception("AI 답변 스트림 실패")
             job.push("error", {"detail": "AI 답변을 만들지 못했습니다.", "code": "INTERNAL"})
 
-    job = jobs.start(jobs.Job(session_id, user.id, body.message, model, asked_at), run)
+    job = jobs.start(
+        jobs.Job(session_id, user.id, body.message, model, asked_at, attachments=attached), run
+    )
     return StreamingResponse(
         _follow(job),
         media_type="text/event-stream",
@@ -1266,9 +1268,16 @@ async def _follow(job: jobs.Job) -> AsyncIterator[str]:
         yield sse(event, data)
 
 
+class MessageAttachment(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
 class PendingOut(BaseModel):
     message: str  # 답을 만들고 있는 질문 — 아직 ai_messages 에 없다(답과 함께 저장된다, README 41)
     started_at: datetime
+    # 그 질문에 실은 첨부(README 80) — 답을 기다리다 새로고침한 화면도 말풍선에 그리게
+    attachments: list[MessageAttachment] | None = None
 
 
 class SessionOut(BaseModel):
@@ -1278,11 +1287,6 @@ class SessionOut(BaseModel):
     created_at: datetime
     updated_at: datetime  # 마지막 메시지(진행 중이면 질문 시각)
     pending: bool
-
-
-class MessageAttachment(BaseModel):
-    id: uuid.UUID
-    name: str
 
 
 class SessionMessageOut(BaseModel):
@@ -1414,7 +1418,11 @@ async def get_session(
             )
             for m in rows
         ],
-        pending=PendingOut(message=job.message, started_at=job.started_at) if job else None,
+        pending=PendingOut(
+            message=job.message, started_at=job.started_at, attachments=job.attachments or None
+        )
+        if job
+        else None,
     )
 
 
