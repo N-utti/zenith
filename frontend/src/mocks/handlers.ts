@@ -233,6 +233,50 @@ interface AiJob {
 }
 const AI_JOBS = new Map<string, AiJob>()
 
+/**
+ * 문서 안 AI 사용 기록(백엔드 README 82). doc-action·문서 범위 chat·doc_id 를 준 check 가 답을 낼 때 쌓는다.
+ * 남이 쓴 줄 하나를 미리 넣어 기록 탭에서 펼쳐지지 않는 줄도 보이게 한다.
+ * ponytail: 메모리에만 둔다. 새로고침하면 시드만 남는다.
+ */
+const AI_DOC_USES: {
+  id: string
+  docId: string
+  kind: string
+  user: { id: string; name: string }
+  createdAt: string
+  question: string | null
+  result: string
+}[] = [
+  {
+    id: crypto.randomUUID(),
+    docId: 'd-1',
+    kind: 'summarize',
+    user: { id: 'u-4', name: '장지윤' },
+    createdAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
+    question: null,
+    result: '남이 받은 요약입니다. 목록에는 결과 없이 나갑니다.',
+  },
+]
+
+function recordDocUse(
+  docId: string,
+  user: { id: string; name: string },
+  kind: string,
+  result: string,
+  question: string | null = null,
+) {
+  AI_DOC_USES.unshift({
+    id: crypto.randomUUID(),
+    docId,
+    kind,
+    user: { id: user.id, name: user.name },
+    createdAt: new Date().toISOString(),
+    question,
+    // 서버는 각주 카드를 저장하지 않아 짝 잃은 각주 표식 `[[n]]` 을 벗겨 남긴다.
+    result: result.replace(/\[\[\d+\]\]/g, ''),
+  })
+}
+
 function wakeJob(job: AiJob) {
   for (const wake of job.wake) wake()
   job.wake.clear()
@@ -2100,6 +2144,8 @@ export const handlers = [
             created_at: now,
           },
         )
+        // 문서 범위로 물은 것만 문서 안 AI 기록에 남는다(폴더 범위·참고 문서는 아니다).
+        if (scope?.startsWith('doc:')) recordDocUse(scope.slice(4), user, 'ask', body, message)
         pushJob(job, 'done', { message_id: answerId, session_id: sessionId })
       } finally {
         job.done = true
@@ -2194,7 +2240,8 @@ export const handlers = [
 
   // 04 §8 doc-action. 응답 `{draft}` 는 백엔드(#317)의 `DocActionOut` 과 같다.
   http.post('/api/ai/doc-action', async ({ request }) => {
-    if (!authenticate()) return unauthorized()
+    const user = authenticate()
+    if (!user) return unauthorized()
     const { doc_id, action } = (await request.json()) as { doc_id?: string; action?: string }
     // 실제 서버는 Pydantic 검증(422)이 핸들러(404)보다 먼저다.
     if (!(DOC_ACTIONS as readonly string[]).includes(action ?? '')) {
@@ -2219,10 +2266,9 @@ export const handlers = [
     if ((act === 'cite' || act === 'conform') && !doc.ai_source)
       return validationError('AI 근거로 쓰기가 꺼진 문서입니다.')
     await delay(700)
-    return HttpResponse.json({
-      draft: docActionDraft(act, doc.title),
-      citations: docActionCitations(act),
-    })
+    const draft = docActionDraft(act, doc.title)
+    recordDocUse(doc.id, user, act, draft)
+    return HttpResponse.json({ draft, citations: docActionCitations(act) })
   }),
 
   // AI 초안(백엔드 #553). 서버가 서식을 몰라서 화면이 서식 표(`forms`)를 같이 보낸다. 문서는 만들지 않는다.
@@ -2248,7 +2294,8 @@ export const handlers = [
 
   // 팩트체크(백엔드 #382). 문서 id 와 글 중 하나는 보낸다. 둘 다면 글을 검사하고 문서 id 는 근거에서 빼는 데만 쓴다(#410). 응답은 스트림이 아니라 한 번에 온다.
   http.post('/api/ai/check', async ({ request }) => {
-    if (!authenticate()) return unauthorized()
+    const user = authenticate()
+    if (!user) return unauthorized()
     const { doc_id, text, web } = (await request.json()) as {
       doc_id?: string | null
       text?: string | null
@@ -2295,7 +2342,16 @@ export const handlers = [
     // 웹도 찾기(백엔드 #388). 목은 서버 배포 스위치가 켜진 것으로 본다. 꺼져 있으면 실제 서버는
     // 422 「웹 검색이 꺼져 있습니다.」. 본문에 '웹꺼짐'을 넣으면 그 거절을 본다.
     if (web && text?.includes('웹꺼짐')) return validationError('웹 검색이 꺼져 있습니다.')
-    return HttpResponse.json(checkClaims(text ?? doc!.title, web))
+    const out = checkClaims(text ?? doc!.title, web)
+    // 서버처럼 「[일치] 주장 (설명)」 줄들로 남긴다. 근거 카드는 남기지 않는다.
+    if (doc) {
+      const verdict = { match: '일치', mismatch: '불일치', unverified: '확인 불가' }
+      const lines = out.claims.map(
+        (c) => `[${verdict[c.verdict]}] ${c.claim}${c.note ? ` (${c.note})` : ''}`,
+      )
+      recordDocUse(doc.id, user, 'check', lines.join('\n') || '검사할 주장을 찾지 못했습니다.')
+    }
+    return HttpResponse.json(out)
   }),
 
   http.patch('/api/me/todos/:taskId', async ({ request, params }) => {
@@ -2862,6 +2918,33 @@ export const handlers = [
         'X-Content-Type-Options': 'nosniff',
       },
     })
+  }),
+
+  // 문서 안 AI 사용 기록(백엔드 README 82). 최근 50건. 질문·결과 글은 쓴 사람에게만 주고 남의 것은 null.
+  // 휴지통 문서는 서버처럼 404.
+  http.get('/api/docs/:docId/ai-uses', ({ params }) => {
+    const user = authenticate()
+    if (!user) return unauthorized()
+    const docId = String(params.docId)
+    const doc = aliveDoc(docId)
+    if (!doc) return notFound()
+    // 열람 판정은 문서 상세와 같다.
+    if (!canViewFolder(user, doc.folder_id)) return forbidden('이 문서를 볼 권한이 없습니다.')
+    const items = AI_DOC_USES.filter((each) => each.docId === docId)
+      .slice(0, 50)
+      .map((each) => {
+        const mine = each.user.id === user.id
+        return {
+          id: each.id,
+          kind: each.kind,
+          user: each.user,
+          created_at: each.createdAt,
+          mine,
+          question: mine ? each.question : null,
+          result: mine ? each.result : null,
+        }
+      })
+    return HttpResponse.json({ items })
   }),
 
   http.get('/api/docs/:docId/comments', ({ params }) => {
