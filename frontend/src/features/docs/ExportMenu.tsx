@@ -4,6 +4,7 @@ import { Download, FileText, FileType, Printer } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Spinner } from '@/components/ui/Spinner'
 import { useToast } from '@/components/ui/ToastContext'
+import { useTree } from './api'
 import { MenuItem, ToolMenu } from './editorControls'
 import { exportDoc, type ExportFormat } from './exportDoc'
 
@@ -17,12 +18,14 @@ const FORMATS: { key: ExportFormat; label: string; hint: string; icon: LucideIco
 export function ExportMenu({ editor, title }: { editor: Editor; title: string }) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
+  // 문서 바로가기 칩의 제목은 본문에 없다. 트리에서 찾아 싣는다.
+  const { data: tree } = useTree()
 
   const run = async (format: ExportFormat) => {
     if (busy) return
     setBusy(true)
     try {
-      const { missingImages } = await exportDoc(format, title, editor)
+      const { missingImages } = await exportDoc(format, title, editor, tree)
       if (missingImages > 0) {
         toast.info(`사진 ${missingImages}장은 불러오지 못해 파일에서 빠졌습니다.`)
       }

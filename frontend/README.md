@@ -380,8 +380,7 @@ POST  /api/docs/:id/restore         { version_id } → 그 버전의 스냅샷. 
 지금 동기화 경로는 이렇다.
 
 ```
-Y.Doc ──┬─ WebSocket              다른 사람 · 다른 브라우저 · 다른 PC
-        ├─ BroadcastChannel       같은 브라우저의 다른 탭 (y-websocket 내장)
+Y.Doc ──┬─ WebSocket              다른 사람 · 다른 브라우저 · 다른 PC · 같은 브라우저의 다른 탭
         └─ IndexeddbPersistence   오프라인 영속
 ```
 
@@ -391,9 +390,8 @@ Y.Doc ──┬─ WebSocket              다른 사람 · 다른 브라우저 �
 npm run dev      # 앱(:5173) + 공동편집·채팅 서버(:1234)
 ```
 
-**서버가 없으면 다른 브라우저·다른 PC와 동기화되지 않는다.** 같은 브라우저의
-탭끼리는 BroadcastChannel로 붙으므로 서버 없이도 되는 것처럼 보이는데, 이게 착시다.
-그래서 에디터 헤더에 연결 상태를 항상 띄운다. 서버가 없으면
+**서버가 없으면 다른 브라우저·다른 PC는 물론 같은 브라우저의 다른 탭과도 동기화되지 않는다**
+(BroadcastChannel 은 끈다, 아래 「스키마 번호」). 그래서 에디터 헤더에 연결 상태를 항상 띄운다. 서버가 없으면
 **"오프라인 편집 중. 이 브라우저에만 저장됩니다"** 가 뜬다. 편집 자체는 계속되고
 IndexedDB에 남는다.
 
@@ -447,6 +445,16 @@ node scripts/chat-latency.js --url ws://<서버>/api/ws --channel <채널UUID> \
 
 `seedHtml`은 Y.Doc이 비어 있을 때만 한 번 심는 초안이다. 실제 서버에서는 보관 중인
 Yjs 초기 상태가 그 자리를 대신하므로 이 필드는 사라진다.
+
+**스키마 번호.** 편집기는 릴레이에 붙을 때 `?schema=N` 을 싣는다(`localCache.ts` 의 `COLLAB_SCHEMA`).
+y-tiptap 은 자기 스키마에 없는 노드를 만나면 그 요소를 Y.Doc 에서 지우고, 그 삭제는 모두에게 퍼진다. 새 노드(예: 문서
+바로가기 `docLink`)를 모르는 옛 번들(새로 고치지 않은 탭, 업데이트 안 한 데스크톱 앱)이 문서를 열기만 해도 그 노드가 전원
+화면에서 사라진다. 그래서 서버는 번호가 `COLLAB_SCHEMA_MIN`(백엔드 `realtime/yjs.py`)보다 낮은 연결을 4426 으로 닫고,
+화면은 새로 고침 안내를 한 번 띄운 뒤 다시 붙지 않는다. **본문 스키마에 노드·마크 종류를 더하면 두 숫자를 같이 올린다.**
+개발 릴레이는 경로만 보고 번호는 보지 않는다.
+서버가 닫아도 같은 브라우저의 옛 탭과는 서버를 거치지 않는 길이 둘 남는다. y-websocket 의 BroadcastChannel 은
+끄고(`disableBc`, 탭끼리도 릴레이로 맞춘다), 브라우저 사본(IndexedDB) 이름에 번호를 넣는다(`zenith.doc.s2:{id}`).
+번호가 없던 옛 이름 사본은 지우지 않고, 열 때 임시 문서로 따로 읽어 못 올린 글만 합친다.
 
 > 되돌리기는 `StarterKit`의 `undoRedo`가 아니라 **Yjs UndoManager**가 담당한다
 > (`undoRedo: false`). 그래야 Ctrl+Z가 남의 편집까지 지우지 않고 내 변경만 되돌린다.

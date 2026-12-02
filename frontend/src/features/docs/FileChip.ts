@@ -1,4 +1,5 @@
-import { mergeAttributes, Node } from '@tiptap/core'
+import { mergeAttributes, Node, type SingleCommands } from '@tiptap/core'
+import type { EditorState } from '@tiptap/pm/state'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import { FileChipView } from './FileChipView'
 
@@ -59,20 +60,27 @@ export const FileChip = Node.create({
     return {
       setFileChip:
         (attrs) =>
-        ({ commands, state }) => {
-          // 선택한 글·블록을 덮어쓰지 않고 그 끝에 넣는다. 사진 블록과 같은 약속이다.
-          const { $to } = state.selection
-          const chip = { type: this.name, attrs }
-          const parent = $to.parent
-          const inCaption = parent.type.name === 'imageBlock'
-          if (parent.inlineContent && !parent.type.spec.code && !inCaption) {
-            return commands.insertContentAt($to.pos, chip)
-          }
-          // 글줄이 아닌 자리(블록을 통째로 고름)에서는 그 뒤에 새 문단으로 세운다. 코드 블록은 칩을
-          // 못 받아 둘로 쪼개지고, 사진 설명에 넣은 칩은 사진을 지울 때 같이 지워진다. 둘 다 블록 뒤로 뺀다.
-          const at = parent.inlineContent ? $to.after() : $to.pos
-          return commands.insertContentAt(at, { type: 'paragraph', content: [chip] })
-        },
+        ({ commands, state }) =>
+          insertChip(commands, state, { type: this.name, attrs }),
     }
   },
 })
+
+/** 글줄 안 칩 하나(파일 칩·문서 바로가기)를 커서 자리에 넣는다. */
+export function insertChip(
+  commands: SingleCommands,
+  state: EditorState,
+  chip: { type: string; attrs: Record<string, unknown> },
+) {
+  // 선택한 글·블록을 덮어쓰지 않고 그 끝에 넣는다. 사진 블록과 같은 약속이다.
+  const { $to } = state.selection
+  const parent = $to.parent
+  const inCaption = parent.type.name === 'imageBlock'
+  if (parent.inlineContent && !parent.type.spec.code && !inCaption) {
+    return commands.insertContentAt($to.pos, chip)
+  }
+  // 글줄이 아닌 자리(블록을 통째로 고름)에서는 그 뒤에 새 문단으로 세운다. 코드 블록은 칩을
+  // 못 받아 둘로 쪼개지고, 사진 설명에 넣은 칩은 사진을 지울 때 같이 지워진다. 둘 다 블록 뒤로 뺀다.
+  const at = parent.inlineContent ? $to.after() : $to.pos
+  return commands.insertContentAt(at, { type: 'paragraph', content: [chip] })
+}

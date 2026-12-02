@@ -108,3 +108,13 @@ test('주인을 못 적으면 이번 세션은 사본을 쓰지 않는다', asyn
   expect(deleted).toEqual(['zenith.doc.a', 'zenith.doc.b'])
   expect(cache.docCacheUsable()).toBe(false)
 })
+
+test('사본 이름은 스키마 번호로 갈리고, 사람이 바뀌면 옛 이름 사본도 같이 지운다', async () => {
+  expect(cache.docCacheName('d1')).toBe(`zenith.doc.s${cache.COLLAB_SCHEMA}:d1`)
+  expect(cache.legacyDocCacheName('d1')).toBe('zenith.doc.d1')
+  stubIndexedDb(() => Promise.resolve([{ name: 'zenith.doc.s2:d1' }, { name: 'zenith.doc.d1' }]))
+  expect(await cache.hasDocCache('zenith.doc.d1')).toBe(true)
+  expect(await cache.hasDocCache('zenith.doc.d2')).toBe(false)
+  await cache.claimDocCaches('u1')
+  expect(deleted).toEqual(['zenith.doc.s2:d1', 'zenith.doc.d1'])
+})

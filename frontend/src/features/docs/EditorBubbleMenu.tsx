@@ -25,11 +25,13 @@ import { useFormatState } from './editorFormats'
 /** 「보여라」 신호를 보낼 때 쓰는 키. 안 주면 BubbleMenu 가 알 수 없는 키를 새로 만든다. */
 const BUBBLE_KEY = new PluginKey('textBubble')
 
-/** 커서만 놓인 상태, 코드 블록, 파일 칩만 고른 상태(칩은 누르면 골라진다)에서는 뜨지 않는다. */
+/** 커서만 놓인 상태, 코드 블록, 파일 칩·문서 바로가기만 고른 상태(칩은 누르면 골라진다)에서는 뜨지 않는다. */
 function hasText(editor: Editor) {
   const { from, to } = editor.state.selection
   if (from === to || !editor.isEditable) return false
-  return !editor.isActive('codeBlock') && !editor.isActive('fileChip')
+  return (
+    !editor.isActive('codeBlock') && !editor.isActive('fileChip') && !editor.isActive('docLink')
+  )
 }
 
 /**

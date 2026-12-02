@@ -3,9 +3,11 @@ import { apiBytes } from '@/lib/api'
 import { downloadBytes } from '@/lib/download'
 import { uploadedFilePath } from '@/lib/links'
 import { httpUrl, serverOrigin } from '@/lib/serverOrigin'
+import { docTitle, HIDDEN_DOC, linkedDoc, resolveDocLinks, safeDocId } from './DocLink'
 import { buildDocx } from './docx'
 import { exportFileStem, imageSources, type ExportImage } from './exportContent'
 import { buildHwpx } from './hwpx'
+import type { DocTreeData } from './types'
 
 export type ExportFormat = 'docx' | 'hwpx' | 'pdf'
 
@@ -94,7 +96,11 @@ let endPrint = () => {}
  * ponytail: `afterprint` 를 안 쏘는 브라우저에서는 사본과 탭 제목이 다음 내보내기 때까지 남는다.
  * 사본은 화면에 보이지 않지만, 그동안 다른 화면에서 Ctrl+P 를 누르면 이 문서가 찍힌다.
  */
-async function printDoc(title: string, editor: Editor): Promise<number> {
+async function printDoc(
+  title: string,
+  editor: Editor,
+  tree: DocTreeData | undefined,
+): Promise<number> {
   // 지난 인쇄가 끝났다는 신호를 못 받았을 수 있다. 그 뒷정리부터 해야 탭 제목이 제자리로 돌아간다.
   endPrint()
 
@@ -108,6 +114,12 @@ async function printDoc(title: string, editor: Editor): Promise<number> {
   body.innerHTML = editor.getHTML()
   // 끝의 빈 문단은 뗀다. 종이에서는 그 한 줄이 넘쳐 빈 쪽을 만든다(`bodyBlocks` 와 같은 이유).
   while (body.lastElementChild?.matches('p:empty')) body.lastElementChild.remove()
+  // 문서 바로가기 칩은 주소 글자로 직렬화된다. 제목으로 바꾸고, 볼 수 없는 문서는 안내 글로 둔다.
+  for (const link of body.querySelectorAll('a[data-doc-link]')) {
+    const doc = linkedDoc(tree, safeDocId(link.getAttribute('data-doc-link')))
+    if (doc) link.textContent = docTitle(doc)
+    else link.replaceWith(`(${HIDDEN_DOC})`)
+  }
   page.append(heading, body)
 
   const images = [...page.querySelectorAll('img')]
@@ -150,14 +162,17 @@ export async function exportDoc(
   format: ExportFormat,
   title: string,
   editor: Editor,
+  tree: DocTreeData | undefined,
 ): Promise<{ missingImages: number }> {
-  if (format === 'pdf') return { missingImages: await printDoc(title, editor) }
+  if (format === 'pdf') return { missingImages: await printDoc(title, editor, tree) }
 
-  const doc = editor.getJSON()
+  const origin = serverOrigin() || location.origin
+  // 문서 바로가기 칩은 제목 글자(문서 주소 링크)로 바꿔 싣는다. 변환기는 칩을 모른다.
+  const doc = resolveDocLinks(editor.getJSON(), tree, origin)
   const sources = imageSources(doc)
   const images = await loadImages(sources)
   const { build, type } = FILES[format]
-  const bytes = build({ title, doc, images, origin: serverOrigin() || location.origin })
+  const bytes = build({ title, doc, images, origin })
   downloadBytes(`${exportFileStem(title)}.${format}`, bytes, type)
   return { missingImages: sources.length - images.size }
 }

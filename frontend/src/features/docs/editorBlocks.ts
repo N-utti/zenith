@@ -1,5 +1,6 @@
 import type { Editor } from '@tiptap/react'
 import {
+  FileSymlink,
   Heading1,
   Heading2,
   Heading3,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react'
 import { Sparkles } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
+import { PICK_DOC_LINK_EVENT } from './DocLink'
 import { PICK_FILE_EVENT } from './FileChip'
 import { PICK_IMAGE_EVENT } from './ImageBlock'
 
@@ -157,6 +159,18 @@ export const EDITOR_BLOCKS: EditorBlock[] = [
       if (!e.isEditable) return
       e.commands.focus()
       e.view.dom.dispatchEvent(new CustomEvent(PICK_FILE_EVENT))
+    },
+  },
+  {
+    key: 'docLink',
+    label: '문서 바로가기',
+    hint: '다른 문서로 가는 칩을 넣습니다',
+    keywords: ['문서', '바로가기', '링크', '페이지', 'doc', 'link', 'page', 'mention'],
+    icon: FileSymlink,
+    run: (e) => {
+      if (!e.isEditable) return
+      e.commands.focus()
+      e.view.dom.dispatchEvent(new CustomEvent(PICK_DOC_LINK_EVENT))
     },
   },
   {
