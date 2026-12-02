@@ -222,24 +222,49 @@ async def _task(db: AsyncSession, request: Request, user: User, task_id: uuid.UU
     return task
 
 
+def _record_access(
+    db: AsyncSession, request: Request, user: User, project: Project, lists: dict
+) -> None:
+    """열람 범위를 누가 누구에게 열었는지 남긴다 — 개수가 아니라 대상 id(보안 리뷰: 나중에 추적할 수 있게)."""
+    audit.record(
+        db,
+        "projects.access",
+        request=request,
+        actor_id=user.id,
+        target_id=project.id,
+        detail={
+            "min_role": project.min_role,
+            **{key: sorted(str(i) for i in set(ids)) for key, ids in lists.items()},
+        },
+    )
+
+
+async def _check_access(
+    db: AsyncSession, users: list[uuid.UUID] | None, teams: list[uuid.UUID] | None
+) -> None:
+    """지정한 사람·팀이 전부 있는지(없으면 422). 세션에 아무것도 올리기 전에 부른다 — 사람은 맞고 팀이 틀린
+    요청이 사람 지정만 반쯤 바꿔 놓지 않게(리뷰)."""
+    for wanted, source, missing in (
+        (users, User.id, "없는 사용자가 있습니다."),
+        (teams, Team.id, "없는 팀이 있습니다."),
+    ):
+        ids = set(wanted or ())
+        if ids and set(await db.scalars(select(source).where(source.in_(ids)))) != ids:
+            _invalid(missing)
+
+
 async def _set_access(
     db: AsyncSession,
     project: Project,
     users: list[uuid.UUID] | None,
     teams: list[uuid.UUID] | None,
 ) -> None:
-    """지정한 사람·팀을 통째로 바꾼다(None 은 그대로). 없는 사람·팀은 422."""
-    for wanted, source, table, key, missing in (
-        (users, User.id, ProjectMember, "user_id", "없는 사용자가 있습니다."),
-        (teams, Team.id, ProjectTeam, "team_id", "없는 팀이 있습니다."),
-    ):
+    """지정한 사람·팀을 통째로 바꾼다(None 은 그대로). 검증은 `_check_access` 가 먼저 끝냈다."""
+    for wanted, table, key in ((users, ProjectMember, "user_id"), (teams, ProjectTeam, "team_id")):
         if wanted is None:
             continue
-        ids = set(wanted)
-        if ids and set(await db.scalars(select(source).where(source.in_(ids)))) != ids:
-            _invalid(missing)
         await db.execute(delete(table).where(table.project_id == project.id))
-        db.add_all([table(project_id=project.id, **{key: i}) for i in ids])
+        db.add_all([table(project_id=project.id, **{key: i}) for i in set(wanted)])
 
 
 async def _check_assignee(db: AsyncSession, user_id: uuid.UUID | None) -> None:
@@ -351,8 +376,12 @@ async def list_projects(
     summary="프로젝트 만들기 {name, description?, min_role?, allowed_users?, allowed_teams?}",
 )
 async def create_project(
-    body: ProjectIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+    body: ProjectIn,
+    request: Request,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> ProjectOut:
+    await _check_access(db, body.allowed_users, body.allowed_teams)
     project = Project(
         name=body.name,
         description=body.description,
@@ -365,6 +394,15 @@ async def create_project(
     db.add(project)
     await db.flush()
     await _set_access(db, project, body.allowed_users, body.allowed_teams)
+    if body.min_role != "member" or body.allowed_users or body.allowed_teams:
+        # 처음부터 범위를 걸어 만든 것도 남긴다 — 그 뒤 PATCH 가 없으면 기록이 하나도 없게 된다(리뷰)
+        _record_access(
+            db,
+            request,
+            user,
+            project,
+            {"allowed_users": body.allowed_users, "allowed_teams": body.allowed_teams},
+        )
     await db.commit()
     await db.refresh(project)
     return await _project_out(db, project, user)
@@ -400,22 +438,16 @@ async def update_project(
     for key, value in (changes | access).items():
         if value is None:
             _invalid(f"{key} 는 null 일 수 없습니다.")
+    await _check_access(db, access.get("allowed_users"), access.get("allowed_teams"))
+    # 여기부터 세션에 올린다 — 위의 거절(404·403·422)은 전부 아무것도 바꾸기 전이다
     for key, value in changes.items():
         setattr(project, key, value)
     if access:
         if "min_role" in access:
             project.min_role = access["min_role"]
         await _set_access(db, project, access.get("allowed_users"), access.get("allowed_teams"))
-        audit.record(
-            db,
-            "projects.access",
-            request=request,
-            actor_id=user.id,
-            target_id=project.id,
-            detail={
-                "min_role": project.min_role,
-                **{key: len(access[key]) for key in ACCESS[1:] if key in access},
-            },
+        _record_access(
+            db, request, user, project, {key: access[key] for key in ACCESS[1:] if key in access}
         )
     await db.commit()
     await db.refresh(project)

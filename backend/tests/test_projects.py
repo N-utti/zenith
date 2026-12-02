@@ -395,9 +395,17 @@ async def test_project_access(
         .scalars()
         .all()
     )
+    # 누구에게 열었는지 id 로 남는다. 범위를 걸어 만든 것도 남고, 기본값으로 만든 「전원 공개」 는 안 남는다
     assert [(e.actor_id, e.detail) for e in logged] == [
-        (users.exec.id, {"min_role": "exec", "allowed_users": 1, "allowed_teams": 0}),
-        (users.member.id, {"min_role": "lead", "allowed_users": 0}),
+        (
+            users.member.id,
+            {"min_role": "exec", "allowed_users": [], "allowed_teams": [str(sales.id)]},
+        ),
+        (
+            users.exec.id,
+            {"min_role": "exec", "allowed_users": [str(users.lead.id)], "allowed_teams": []},
+        ),
+        (users.member.id, {"min_role": "lead", "allowed_users": []}),
     ]
 
     # 팀이 없는 사람은 팀 지정으로 못 본다(팀 지정이 비어 있지 않아도)
@@ -421,3 +429,20 @@ async def test_project_access(
         assert r.status_code == 422, bad
     r = await client.get(url, headers=h)
     assert (r.json()["min_role"], r.json()["allowed_teams"]) == ("exec", [str(sales.id)])
+
+    # 사람은 맞고 팀이 틀린 요청 — 422 면 같이 보낸 이름·등급·사람 지정도 하나도 안 바뀐다. 만들기도 프로젝트가 안 생긴다
+    half = {"min_role": "lead", "allowed_users": [str(users.lead.id)], "allowed_teams": [nowhere]}
+    r = await client.patch(url, json={"name": "반쯤", **half}, headers=h)
+    assert r.status_code == 422
+    r = await client.post(f"{API}/projects", json={"name": "반쯤", **half}, headers=h)
+    assert r.status_code == 422
+    r = await client.get(url, headers=h)
+    assert (r.json()["name"], r.json()["min_role"], r.json()["allowed_users"]) == (
+        "영업 전략",
+        "exec",
+        [],
+    )
+    assert "반쯤" not in await names(client, h)
+    # 겹쳐 적은 사람은 한 번만 들어간다
+    r = await client.patch(url, json={"allowed_users": [str(users.lead.id)] * 3}, headers=h)
+    assert r.status_code == 200 and r.json()["allowed_users"] == [str(users.lead.id)]
