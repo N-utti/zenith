@@ -470,6 +470,8 @@ export function reorderTree(
   if (parentId === null && docIds.length) return '최상위에는 문서가 없습니다.'
   if (new Set(folderIds).size !== folderIds.length || new Set(docIds).size !== docIds.length)
     return '같은 것을 두 번 적었습니다.'
+  // 바꿀 것이 없으면 그대로 204(서버와 같다).
+  if (!folderIds.length && !docIds.length) return null
   const folders = folderIds.map(findFolder)
   const docs = docIds.map(findDoc)
   const okFolders = folders.every(

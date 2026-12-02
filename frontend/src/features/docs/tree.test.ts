@@ -350,23 +350,26 @@ it('siblingsOf·reorderIds: 사이드바에 보이는 같은 부모·같은 종�
     }),
   )
   // 최상위 폴더: 고정된 f-3 은 빠진다.
-  expect(siblingsOf(view, { kind: 'folder', id: 'f-2' }, 5)).toEqual({
+  expect(siblingsOf(view, { kind: 'folder', id: 'f-2' }, 5, 'u-me')).toEqual({
     parentId: null,
     ids: ['f-1', 'f-2'],
+    shown: ['f-1', 'f-2'],
   })
   // 고정 폴더 안의 형제는 평소처럼.
-  expect(siblingsOf(view, { kind: 'folder', id: 'f-5' }, 5)).toEqual({
+  expect(siblingsOf(view, { kind: 'folder', id: 'f-5' }, 5, 'u-me')).toEqual({
     parentId: 'f-3',
     ids: ['f-4', 'f-5'],
+    shown: ['f-4', 'f-5'],
   })
   // 문서: 고정된 d-3 은 안 적는다.
-  expect(siblingsOf(view, { kind: 'doc', id: 'd-2' }, 5)).toEqual({
+  expect(siblingsOf(view, { kind: 'doc', id: 'd-2' }, 5, 'u-me')).toEqual({
     parentId: 'f-1',
     ids: ['d-1', 'd-2'],
+    shown: ['d-1', 'd-2'],
   })
   // 고정 묶음 맨 위 줄끼리는 순서를 바꾸지 않는다.
-  expect(siblingsOf(view, { kind: 'folder', id: 'f-3' }, 5)).toBeNull()
-  expect(siblingsOf(view, { kind: 'doc', id: 'd-3' }, 5)).toBeNull()
+  expect(siblingsOf(view, { kind: 'folder', id: 'f-3' }, 5, 'u-me')).toBeNull()
+  expect(siblingsOf(view, { kind: 'doc', id: 'd-3' }, 5, 'u-me')).toBeNull()
 
   const ids = ['a', 'b', 'c', 'd']
   expect(reorderIds(ids, 'd', 'b', false)).toEqual(['a', 'd', 'b', 'c'])
@@ -379,6 +382,46 @@ it('siblingsOf·reorderIds: 사이드바에 보이는 같은 부모·같은 종�
   expect(reorderIds(ids, 'b', 'a', true)).toBeNull()
 })
 
+it('siblingsOf: 최상위의 남의 개인 폴더와 고리·고아로 올린 폴더는 최상위 형제에서 빠진다', () => {
+  const view = splitPinned(
+    buildTree({
+      folders: [
+        folder('f-1', null, '가', 1),
+        { ...folder('p-me', null, '내 것', 2), owner_id: 'u-me' },
+        { ...folder('p-other', null, '받은 것', 3), owner_id: 'u-2', allowed_users: ['u-me'] },
+        folder('o-1', 'f-없음', '고아'),
+      ],
+      docs: [],
+    }),
+  )
+  expect(siblingsOf(view, { kind: 'folder', id: 'f-1' }, 5, 'u-me')?.ids).toEqual([
+    'f-1',
+    'p-me',
+  ])
+  expect(siblingsOf(view, { kind: 'folder', id: 'p-other' }, 5, 'u-me')).toBeNull()
+  expect(siblingsOf(view, { kind: 'folder', id: 'o-1' }, 5, 'u-me')).toBeNull()
+})
+
+it('siblingsOf: 잘린 미리보기는 보내는 목록은 전체, 이웃은 화면에 그린 앞 N 개에서 찾는다', () => {
+  const at = (id: string, day: number): DocSummary => ({
+    ...doc(id, 'f', id),
+    updated_at: `2026-09-${String(day).padStart(2, '0')}T00:00:00Z`,
+  })
+  const view = splitPinned(
+    buildTree({
+      folders: [folder('f', null, '폴더')],
+      docs: [at('a', 1), at('b', 5), at('c', 3), at('d', 4)],
+    }),
+  )
+  // 정한 순서가 없고 넘치니 최근순. 화면에는 앞 2개(b·d)와, 열려 있으면 덧붙은 a 가 보인다.
+  const s = siblingsOf(view, { kind: 'doc', id: 'a' }, 2, 'u-me')!
+  expect(s.ids).toEqual(['b', 'd', 'c', 'a'])
+  // 덧붙은 열린 문서(a)는 실제 자리가 미리보기 밖이라 이웃 목록에 없다.
+  expect(s.shown).toEqual(['b', 'd'])
+  // 보이는 이웃 바로 앞에 끼워도 보내는 것은 전체 목록이다.
+  expect(reorderIds(s.ids, 'd', 'b', false)).toEqual(['d', 'b', 'c', 'a'])
+})
+
 it('dropSlot: 문서 줄은 반으로, 폴더 줄은 위·아래 1/4 만 끼우기', () => {
   expect(dropSlot('doc', 100, 100, 28)).toBe('before')
   expect(dropSlot('doc', 113, 100, 28)).toBe('before')
@@ -386,4 +429,7 @@ it('dropSlot: 문서 줄은 반으로, 폴더 줄은 위·아래 1/4 만 끼우�
   expect(dropSlot('folder', 105, 100, 28)).toBe('before')
   expect(dropSlot('folder', 114, 100, 28)).toBe('into')
   expect(dropSlot('folder', 125, 100, 28)).toBe('after')
+  // 펼친 폴더의 아래 1/4 은 뒤가 아니라 안으로(선과 실제 자리가 어긋나지 않게).
+  expect(dropSlot('folder', 125, 100, 28, true)).toBe('into')
+  expect(dropSlot('folder', 105, 100, 28, true)).toBe('before')
 })

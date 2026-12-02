@@ -632,7 +632,7 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
   const move = (item: TreeItem, to: string | null, confirmed = false) => {
     const moved = find(item)
     // 앞 이동의 응답이 오기 전에는 트리가 아직 옛 모습이다. 그때 또 옮기면 되돌릴 자리를 틀리게 읽는다.
-    if (!moved || moveNode.isPending) return
+    if (!moved || moveNode.isPending || reorderTree.isPending) return
     const from = 'folder_id' in moved ? moved.folder_id : moved.parent_id
     // 되돌리기는 방금 한 일을 거꾸로 하는 것이라 이 확인을 거치지 않는다(아래 토스트는 `moveNode` 를 바로 부른다).
     const folders = data?.folders ?? []
@@ -666,9 +666,11 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
    * 옮긴 배열을 그 종류만 실어 보낸다. 고정으로 빠진 것은 안 적어 서버가 그대로 둔다.
    */
   const reorder = (item: TreeItem, target: string, after: boolean) => {
-    const siblings = siblingsOf(view, item, PREVIEW_DOCS)
+    // 앞 요청이 다시 받기까지 끝나기 전에는 옛 순서로 계산한 목록이 그 변경을 덮는다.
+    if (moveNode.isPending || reorderTree.isPending) return
+    const siblings = siblingsOf(view, item, PREVIEW_DOCS, meId)
     const ids = siblings && reorderIds(siblings.ids, item.id, target, after)
-    if (!siblings || !ids || reorderTree.isPending) return
+    if (!siblings || !ids) return
     void reorderTree
       .mutateAsync({
         parent_id: siblings.parentId,
@@ -709,9 +711,14 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
     const link = e.target.closest('[data-row]')?.querySelector<HTMLElement>('a[data-drag]')
     const id = link?.dataset.id
     if (!link || !id || id === drag.id || link.dataset.drag !== drag.kind) return null
-    if (!siblingsOf(view, drag, PREVIEW_DOCS)?.ids.includes(id)) return null
-    const rect = link.closest('[data-row]')!.getBoundingClientRect()
-    const slot = dropSlot(drag.kind, e.clientY, rect.top, rect.height)
+    // 이웃은 화면에 그린 것끼리만(잘린 미리보기 뒤·덧붙은 열린 문서는 빠진다).
+    const shown = siblingsOf(view, drag, PREVIEW_DOCS, meId)?.shown
+    if (!shown?.includes(id) || !shown.includes(drag.id)) return null
+    const row = link.closest('[data-row]')!
+    const rect = row.getBoundingClientRect()
+    const expanded =
+      row.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded') === 'true'
+    const slot = dropSlot(drag.kind, e.clientY, rect.top, rect.height, expanded)
     return slot === 'into' ? null : { id, after: slot === 'after' }
   }
 
@@ -743,7 +750,8 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
     onDragOver: (e: DragEvent) => {
       const fileZone = fileZoneAt(e)
       const slot = fileZone ? null : insertAt(e)
-      setInsert(slot)
+      // dragover 는 쉴 새 없이 온다. 자리가 같으면 상태를 그대로 둬 트리를 다시 그리지 않는다.
+      setInsert((prev) => (prev?.id === slot?.id && prev?.after === slot?.after ? prev : slot))
       if (slot) {
         // 끼우기일 때는 폴더 바탕 강조를 켜지 않는다. 선 하나만 보인다.
         setOver(null)
@@ -927,7 +935,8 @@ export function DocTree({ onNavigate }: { onNavigate?: () => void }) {
 
   const menuTarget = menu && find(menu.item)
   // 메뉴의 「위로 이동」「아래로 이동」(터치·키보드용). 같은 형제 목록에서 한 칸. 고정 묶음 맨 위 줄은 없다.
-  const menuSiblings = menu ? (siblingsOf(view, menu.item, PREVIEW_DOCS)?.ids ?? []) : []
+  // 이웃은 화면에 그린 것(`shown`)에서 찾는다. 숨은 문서 쪽이나 덧붙은 열린 문서는 항목이 없다.
+  const menuSiblings = menu ? (siblingsOf(view, menu.item, PREVIEW_DOCS, meId)?.shown ?? []) : []
   const menuIndex = menu ? menuSiblings.indexOf(menu.item.id) : -1
   const menuUp = menuIndex > 0 ? menuSiblings[menuIndex - 1] : undefined
   const menuDown =

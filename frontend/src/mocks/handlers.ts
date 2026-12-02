@@ -2409,7 +2409,9 @@ export const handlers = [
     const folders = ids(body.folders)
     const docs = ids(body.docs)
     if (!folders || !docs) return validationError('folders·docs 는 id 배열이어야 합니다.')
-    const parentId = typeof body.parent_id === 'string' ? body.parent_id : null
+    const parentId = body.parent_id ?? null
+    if (parentId !== null && typeof parentId !== 'string')
+      return validationError('parent_id 는 폴더 id 나 null 이어야 합니다.')
     const error = reorderTree(user, parentId, folders, docs)
     return error ? validationError(error) : new HttpResponse(null, { status: 204 })
   }),

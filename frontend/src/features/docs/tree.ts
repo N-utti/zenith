@@ -245,15 +245,21 @@ export function previewDocs(docs: DocSummary[], limit: number, openId?: string):
 }
 
 /**
- * 사이드바에서 이것과 같은 부모·같은 종류인 형제의 id(화면 순서). 순서 바꾸기가 서버에 적어 보낼
- * 목록이다. 고정으로 빠진 것은 들어가지 않는다(안 적으면 서버가 그대로 둔다). 고정 묶음 맨 위
- * 줄끼리와 최상위의 문서(부모가 없는 고아)는 순서를 정할 자리가 없어 `null` 이다.
+ * 사이드바에서 이것과 같은 부모·같은 종류인 형제의 id(화면 순서). `ids` 는 순서 바꾸기가 서버에 적어
+ * 보낼 전체 목록이고, `shown` 은 그중 화면에 그린 것(문서는 미리보기 앞 `limit` 개)이다. 끼우기와
+ * 「위로/아래로 이동」의 이웃은 `shown` 에서 찾는다. 미리보기 끝에 덧붙은 열린 문서는 `shown` 밖이다.
+ * 고정으로 빠진 것은 들어가지 않는다(안 적으면 서버가 그대로 둔다). 고정 묶음 맨 위 줄끼리와 최상위의
+ * 문서(부모가 없는 고아)는 순서를 정할 자리가 없어 `null` 이다.
+ *
+ * 최상위에서는 남의 개인 폴더(서버가 자리를 안 바꾼다)와 고리·고아로 올려 그린 폴더(`parent_id` 가
+ * 있어 서버의 최상위 조건에 안 맞는다)를 뺀다(백엔드 README 84). 그 줄 자체도 `null` 이다.
  */
 export function siblingsOf(
   { pinned, main }: SidebarTree,
   item: TreeItem,
   limit: number,
-): { parentId: string | null; ids: string[] } | null {
+  meId: string,
+): { parentId: string | null; ids: string[]; shown: string[] } | null {
   const idsIn = (nodes: TreeNode[]) =>
     item.kind === 'folder'
       ? nodes.flatMap((n) => (n.kind === 'folder' ? [n.folder.id] : []))
@@ -261,15 +267,27 @@ export function siblingsOf(
           nodes.flatMap((n) => (n.kind === 'doc' ? [n.doc] : [])),
           limit,
         ).map((d) => d.id)
-  const roots = idsIn(main)
-  if (item.kind === 'folder' && roots.includes(item.id)) return { parentId: null, ids: roots }
-  const walk = (nodes: TreeNode[]): { parentId: string; ids: string[] } | null => {
+  const found = (parentId: string | null, ids: string[]) => ({
+    parentId,
+    ids,
+    shown: item.kind === 'doc' ? ids.slice(0, limit) : ids,
+  })
+  const roots = idsIn(
+    main.filter(
+      (n) =>
+        n.kind === 'folder' &&
+        n.folder.parent_id === null &&
+        !(n.folder.owner_id && n.folder.owner_id !== meId),
+    ),
+  )
+  if (item.kind === 'folder' && roots.includes(item.id)) return found(null, roots)
+  const walk = (nodes: TreeNode[]): ReturnType<typeof found> | null => {
     for (const node of nodes) {
       if (node.kind !== 'folder') continue
       const ids = idsIn(node.children)
-      if (ids.includes(item.id)) return { parentId: node.folder.id, ids }
-      const found = walk(node.children)
-      if (found) return found
+      if (ids.includes(item.id)) return found(node.folder.id, ids)
+      const deeper = walk(node.children)
+      if (deeper) return deeper
     }
     return null
   }
@@ -295,17 +313,19 @@ export function reorderIds(
 /**
  * 끄는 포인터가 줄의 어디쯤인지로 정하는 놓을 자리. `y` 는 포인터, `top`·`height` 는 그 줄이다.
  * 문서 줄은 위쪽 절반이면 앞, 아래쪽 절반이면 뒤. 폴더 줄은 위 1/4 이면 앞, 아래 1/4 이면 뒤,
- * 가운데는 그 폴더 안으로 옮기기(`into`)다.
+ * 가운데는 그 폴더 안으로 옮기기(`into`)다. 펼친 폴더의 아래 1/4 도 안으로다. 선은 머리 줄 밑에
+ * 그어지는데 실제로는 하위 전체 뒤로 가서 어긋난다.
  */
 export function dropSlot(
   kind: TreeItem['kind'],
   y: number,
   top: number,
   height: number,
+  expanded = false,
 ): 'before' | 'after' | 'into' {
   const at = (y - top) / height
   if (kind === 'doc') return at < 0.5 ? 'before' : 'after'
-  return at < 0.25 ? 'before' : at > 0.75 ? 'after' : 'into'
+  return at < 0.25 ? 'before' : at > 0.75 && !expanded ? 'after' : 'into'
 }
 
 const MIN_ROLE_LABEL: Record<Folder['min_role'], string> = {
