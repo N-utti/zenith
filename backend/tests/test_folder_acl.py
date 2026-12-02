@@ -215,11 +215,14 @@ async def test_yjs_rejects_invisible_doc(app: FastAPI, users: Users, app_db, mon
     s = await _seed(app_db, users)
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
+        async with aconnect_ws(f"https://test/api/yjs/{s.docs['sub'].id}?schema=2", client) as ws:
+            await expect_close(ws, 4403)
+        # 못 보는 문서는 스키마 번호가 낮아도 4403 이 먼저다(README 86 — 4426 은 볼 수 있는 사람에게만 나간다)
         async with aconnect_ws(f"https://test/api/yjs/{s.docs['sub'].id}", client) as ws:
             await expect_close(ws, 4403)
     async with ws_client(app) as client:
         await login(client, "donghyun@zenith.co.kr")
-        async with aconnect_ws(f"https://test/api/yjs/{s.docs['sub'].id}", client) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{s.docs['sub'].id}?schema=2", client) as ws:
             await ws.send_bytes(b"\x00\x00")  # 연결이 열려 있다(거부되지 않았다)
 
 
@@ -489,7 +492,7 @@ async def test_private_folder_hides_from_exec_everywhere(
     comment_id = r.json()["id"]
     async with ws_client(app) as client:
         await login(client, "jaeho@zenith.co.kr")
-        async with aconnect_ws(f"https://test/api/yjs/{wiki_doc}", client) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{wiki_doc}?schema=2", client) as ws:
             await asyncio.wait_for(ws.receive_bytes(), 3.0)  # 열렸다 — 서버의 첫 동기화 프레임
             r = await c.member.patch(
                 f"/api/docs/{wiki_doc}", json={"folder_id": str(mine.id)}, headers=csrf(c.member)
@@ -501,7 +504,7 @@ async def test_private_folder_hides_from_exec_everywhere(
                 for _ in range(10):
                     await asyncio.wait_for(ws.receive_bytes(), 3.0)
             assert closed.value.code == 4403
-        async with aconnect_ws(f"https://test/api/yjs/{wiki_doc}", client) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{wiki_doc}?schema=2", client) as ws:
             await expect_close(ws, 4403)
     # 옮긴 뒤 고친 댓글 — 임원의 알림함·홈에는 가려져 나오고, 감사에 원문이 안 남는다
     r = await c.member.patch(
@@ -570,7 +573,9 @@ async def test_private_folder_shares_with_chosen_people(c, users: Users, app_db)
         )
     ).json()["id"]
     memo = (
-        await c.member.post("/api/docs", json={"folder_id": sub_id, "title": "공유 메모"}, headers=hm)
+        await c.member.post(
+            "/api/docs", json={"folder_id": sub_id, "title": "공유 메모"}, headers=hm
+        )
     ).json()["id"]
 
     async def sees(client) -> bool:
@@ -586,7 +591,9 @@ async def test_private_folder_shares_with_chosen_people(c, users: Users, app_db)
     # 고른 사람은 안에서 보고 고치고 만든다
     r = await c.lead.patch(f"/api/docs/{memo}", json={"title": "공유 메모 2"}, headers=hl)
     assert r.status_code == 200
-    r = await c.lead.post("/api/docs", json={"folder_id": mine["id"], "title": "팀장 메모"}, headers=hl)
+    r = await c.lead.post(
+        "/api/docs", json={"folder_id": mine["id"], "title": "팀장 메모"}, headers=hl
+    )
     assert r.status_code == 201
     theirs = r.json()["id"]
     # 그러나 폴더 자체(이름·볼 사람·삭제)는 주인만
@@ -598,7 +605,9 @@ async def test_private_folder_shares_with_chosen_people(c, users: Users, app_db)
     r = await c.lead.patch(f"/api/docs/{memo}", json={"folder_id": str(s.wiki.id)}, headers=hl)
     assert r.status_code == 403
     pub = (
-        await c.lead.post("/api/docs", json={"folder_id": str(s.wiki.id), "title": "공용"}, headers=hl)
+        await c.lead.post(
+            "/api/docs", json={"folder_id": str(s.wiki.id), "title": "공용"}, headers=hl
+        )
     ).json()["id"]
     r = await c.lead.patch(f"/api/docs/{pub}", json={"folder_id": mine["id"]}, headers=hl)
     assert r.status_code == 403
@@ -651,7 +660,10 @@ async def test_private_folder_boundaries_between_roots(c, users: Users, app_db) 
 
     # 사원의 개인 폴더 둘 — 하나는 팀장·임원이, 하나는 팀장만 본다
     wide = await folder(
-        c.member, hm, title="넓게", private=True,
+        c.member,
+        hm,
+        title="넓게",
+        private=True,
         allowed_users=[str(users.lead.id), str(users.exec.id)],
     )
     narrow = await folder(

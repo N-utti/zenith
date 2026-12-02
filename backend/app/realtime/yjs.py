@@ -349,6 +349,22 @@ async def _retry_save(room: Room) -> None:
     )
 
 
+# 본문 스키마 번호의 하한(README 86). 편집기(프론트 `COLLAB_SCHEMA`)가 `?schema=N` 으로 자기 번호를 보낸다.
+# y-tiptap 은 자기 스키마에 없는 노드를 만나면 그 요소를 Y.Doc 에서 **지우고** 그 삭제가 전원에게 퍼진다 — 옛 화면
+# (업데이트 안 한 데스크톱 앱·새로 고치지 않은 탭)이 새 종류의 노드가 든 문서를 열기만 해도 내용이 사라진다.
+# 그래서 번호가 낮은 화면은 편집 연결을 받지 않는다(4426). 본문에 노드·마크 종류를 더하는 프론트 변경은 이 숫자와
+# 프론트 상수를 같이 올린다. 2 = 문서 바로가기 칩(`docLink`). 번호를 안 보내는 화면은 1 로 본다.
+# 신뢰 경계가 아니다(편집 권한이 있는 사람은 어차피 지울 수 있다) — 실수로 지워지는 것을 막는 문턱이다.
+COLLAB_SCHEMA_MIN = 2
+
+
+def _client_schema(websocket: WebSocket) -> int:
+    try:
+        return int(websocket.query_params.get("schema", "1"))
+    except ValueError:
+        return 0
+
+
 async def yjs_endpoint(websocket: WebSocket, doc_id: uuid.UUID) -> None:
     if not origin_allowed(websocket.headers, _own_origin(websocket)):
         log.info("yjs 거부 %s: CSRF_ORIGIN %s", doc_id, websocket.headers.get("origin"))
@@ -373,6 +389,13 @@ async def yjs_endpoint(websocket: WebSocket, doc_id: uuid.UUID) -> None:
         if not allowed:
             log.info("yjs 거부 %s: FORBIDDEN", doc_id)
             await ws_reject(websocket, 4403)
+            return
+        # 인증·열람 판정 뒤에 본다 — 로그인 안 한 쪽에는 4401 말고 아무것도 알려 주지 않는다
+        if _client_schema(websocket) < COLLAB_SCHEMA_MIN:
+            log.info(
+                "yjs 거부 %s: SCHEMA %r", doc_id, (websocket.query_params.get("schema") or "")[:20]
+            )
+            await ws_reject(websocket, 4426)
             return
         room = await _open_room(doc_id)
     except ApiError as e:

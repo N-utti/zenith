@@ -23,9 +23,9 @@ from pycrdt import (
     handle_sync_message,
     read_message,
 )
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
-from app.models import Document, Folder, Workspace
+from app.models import AuditEvent, Document, Folder, Workspace
 from app.realtime.yjs import ROOMS
 
 from .conftest import Users, csrf, login, share_session
@@ -149,10 +149,12 @@ async def test_rejects_without_cookie(app: FastAPI, users: Users, app_db, monkey
             await expect_close(ws, 4401)
         assert doc_id not in {str(k) for k in ROOMS}
         # 인증이 문서 조회보다 먼저 — 비인증은 없는 문서도 4401(존재 여부를 모른다). 깨진 쿠키도 1013 이 아닌 4401
-        async with aconnect_ws(f"https://test/api/yjs/{uuid.uuid4()}", anon) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{uuid.uuid4()}?schema=2", anon) as ws:
             await expect_close(ws, 4401)
         async with aconnect_ws(
-            f"https://test/api/yjs/{doc_id}", anon, headers={"Cookie": "access=garbage.token.x"}
+            f"https://test/api/yjs/{doc_id}?schema=2",
+            anon,
+            headers={"Cookie": "access=garbage.token.x"},
         ) as ws:
             await expect_close(ws, 4401)
 
@@ -160,7 +162,7 @@ async def test_rejects_without_cookie(app: FastAPI, users: Users, app_db, monkey
             raise RuntimeError("connection refused")
 
         monkeypatch.setattr(mod, "authenticate", db_down)
-        async with aconnect_ws(f"https://test/api/yjs/{doc_id}", client) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{doc_id}?schema=2", client) as ws:
             await expect_close(ws, 1013)
         assert ROOMS == {}
 
@@ -170,7 +172,7 @@ async def test_cross_site_origin_is_rejected(app: FastAPI, users: Users, app_db)
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        url = f"https://test/api/yjs/{doc_id}"
+        url = f"https://test/api/yjs/{doc_id}?schema=2"
         with pytest.raises(HTTPXWSException):
             async with aconnect_ws(url, client, headers={"Origin": "https://evil.example"}):
                 pass
@@ -186,7 +188,7 @@ async def test_unknown_doc_is_rejected(app: FastAPI, users: Users) -> None:
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         async with aconnect_ws(
-            "https://test/api/yjs/00000000-0000-0000-0000-000000000000", client
+            "https://test/api/yjs/00000000-0000-0000-0000-000000000000?schema=2", client
         ) as ws:
             await expect_close(ws, 4404)
 
@@ -200,7 +202,7 @@ async def test_last_leaver_save_failure_is_retried(
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        url = f"https://test/api/yjs/{doc_id}"
+        url = f"https://test/api/yjs/{doc_id}?schema=2"
         real_scope = mod.session_scope
         failures = {"n": 0}
 
@@ -248,7 +250,7 @@ async def test_save_skips_trashed_doc_and_closes_room(
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        async with aconnect_ws(f"https://test/api/yjs/{doc_id}", client) as a_ws:
+        async with aconnect_ws(f"https://test/api/yjs/{doc_id}?schema=2", client) as a_ws:
             a = Peer(a_ws)
             await a.connect()
             # close_room 을 거치지 않고 행만 휴지통으로 — 저장 도중 끼어든 삭제를 흉내 낸다
@@ -278,7 +280,7 @@ async def test_failed_last_save_merges_into_room_opened_meanwhile(
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        url = f"https://test/api/yjs/{doc_id}"
+        url = f"https://test/api/yjs/{doc_id}?schema=2"
         real_scope = mod.session_scope
         entered = asyncio.Event()
         gate = asyncio.Event()
@@ -334,7 +336,7 @@ async def test_silent_socket_is_reauthenticated(
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        async with aconnect_ws(f"https://test/api/yjs/{doc_id}", client) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{doc_id}?schema=2", client) as ws:
             await Peer(ws).connect()
             await asyncio.sleep(0.4)  # 유효한 세션은 재검증을 지나도 살아 있다
             await app_db.execute(
@@ -352,7 +354,7 @@ async def test_two_peers_converge_and_server_persists(app: FastAPI, users: Users
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        url = f"https://test/api/yjs/{doc_id}"
+        url = f"https://test/api/yjs/{doc_id}?schema=2"
 
         async with aconnect_ws(url, client) as a_ws, aconnect_ws(url, client) as b_ws:
             a, b = Peer(a_ws), Peer(b_ws)
@@ -390,7 +392,7 @@ async def test_awareness_relayed_and_cleared_on_disconnect(
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        url = f"https://test/api/yjs/{doc_id}"
+        url = f"https://test/api/yjs/{doc_id}?schema=2"
 
         async with aconnect_ws(url, client) as b_ws:
             b = Peer(b_ws)
@@ -418,7 +420,7 @@ async def test_trashed_doc_and_garbage_frames(app: FastAPI, users: Users, app_db
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        url = f"https://test/api/yjs/{doc_id}"
+        url = f"https://test/api/yjs/{doc_id}?schema=2"
         async with aconnect_ws(url, client) as b_ws, aconnect_ws(url, client) as bad_ws:
             b, bad = Peer(b_ws), Peer(bad_ws)
             await b.connect()
@@ -445,7 +447,7 @@ async def test_revoked_session_closes_socket_on_next_edit(
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        async with aconnect_ws(f"https://test/api/yjs/{doc_id}", client) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{doc_id}?schema=2", client) as ws:
             a = Peer(ws)
             await a.connect()
             await a.edit(write_paragraph("아직 됨"))
@@ -473,7 +475,7 @@ async def test_role_downgrade_closes_socket_on_recheck(
         )
         await app_db.execute(update(Folder).where(Folder.id == folder_id).values(min_role="lead"))
         await app_db.flush()
-        async with aconnect_ws(f"https://test/api/yjs/{doc_id}", client) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{doc_id}?schema=2", client) as ws:
             await Peer(ws).connect()
             await asyncio.sleep(0.4)  # 팀장인 동안은 재검증을 지나도 살아 있다
             # 테스트는 세션 하나를 같이 써서 소켓이 쥔 사용자 객체도 함께 바뀐다. 실서버처럼(재검증마다 새 세션)
@@ -496,7 +498,7 @@ async def test_title_projection_does_not_undo_tree_rename(
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        url = f"https://test/api/yjs/{doc_id}"
+        url = f"https://test/api/yjs/{doc_id}?schema=2"
         async with aconnect_ws(url, client) as a_ws:
             a = Peer(a_ws)
             await a.connect()
@@ -525,7 +527,7 @@ async def test_hard_delete_closes_open_sockets(app: FastAPI, users: Users, app_d
     async with ws_client(app) as client:
         await login(client, "jaeho@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        async with aconnect_ws(f"https://test/api/yjs/{doc_id}", client) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{doc_id}?schema=2", client) as ws:
             a = Peer(ws)
             await a.connect()
             r = await client.delete(f"/api/docs/{doc_id}", params={"hard": 1}, headers=csrf(client))
@@ -546,7 +548,7 @@ async def test_trashing_closes_open_room(app: FastAPI, users: Users, app_db) -> 
         await login(editor, "sujin@zenith.co.kr")
         await login(remover, "donghyun@zenith.co.kr")
         doc_id = await _doc_id(editor, app_db)
-        async with aconnect_ws(f"https://test/api/yjs/{doc_id}", editor) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{doc_id}?schema=2", editor) as ws:
             a = Peer(ws)
             await a.connect()
             await a.edit(write_paragraph("편집 중"))
@@ -574,7 +576,7 @@ async def test_periodic_save_while_others_stay(
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        url = f"https://test/api/yjs/{doc_id}"
+        url = f"https://test/api/yjs/{doc_id}?schema=2"
         async with aconnect_ws(url, client) as b_ws:
             b = Peer(b_ws)
             await b.connect()
@@ -600,7 +602,7 @@ async def test_empty_update_is_not_persisted(app: FastAPI, users: Users, app_db)
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
         before = (await client.get(f"/api/docs/{doc_id}")).json()["updated_at"]
-        async with aconnect_ws(f"https://test/api/yjs/{doc_id}", client) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{doc_id}?schema=2", client) as ws:
             await Peer(ws).connect()
         await rooms_empty()
         assert (await client.get(f"/api/docs/{doc_id}")).json()["updated_at"] == before
@@ -627,7 +629,7 @@ async def test_marks_do_not_leak_into_plain_text(
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        async with aconnect_ws(f"https://test/api/yjs/{doc_id}", client) as a_ws:
+        async with aconnect_ws(f"https://test/api/yjs/{doc_id}?schema=2", client) as a_ws:
             a = Peer(a_ws)
             await a.connect()
             await a.edit(write_marked)
@@ -656,7 +658,7 @@ async def test_given_password_closes_with_4428(app: FastAPI, users: Users, app_d
     await app_db.flush()
     async with ws_client(app) as client:
         await login(client, "sujin@zenith.co.kr")
-        async with aconnect_ws(f"https://test/api/yjs/{uuid.uuid4()}", client) as ws:
+        async with aconnect_ws(f"https://test/api/yjs/{uuid.uuid4()}?schema=2", client) as ws:
             await expect_close(ws, 4428)
 
 
@@ -678,7 +680,7 @@ async def test_locked_doc_rejects_edits(app: FastAPI, users: Users, app_db, monk
     async with ws_client(app) as client:
         await login(client, "jaeho@zenith.co.kr")
         doc_id = await _doc_id(client, app_db)
-        url = f"https://test/api/yjs/{doc_id}"
+        url = f"https://test/api/yjs/{doc_id}?schema=2"
 
         async with aconnect_ws(url, client) as a_ws, aconnect_ws(url, client) as b_ws:
             a, b = Peer(a_ws), Peer(b_ws)
@@ -733,3 +735,27 @@ async def test_locked_doc_rejects_edits(app: FastAPI, users: Users, app_db, monk
             await e.edit(write_paragraph(" 풀고 나서"))
             await e.pump()
         assert "풀고 나서" in await saved()
+
+
+async def test_old_schema_client_is_rejected(app: FastAPI, users: Users, app_db) -> None:
+    """협업 스키마 번호(README 86) — 번호가 낮거나 없는 화면은 4426 으로 닫고 방을 열지 않는다.
+    로그인 안 한 쪽은 번호와 무관하게 4401."""
+    async with ws_client(app) as client, ws_client(app) as anon:
+        await login(client, "sujin@zenith.co.kr")
+        doc_id = await _doc_id(client, app_db)
+        before = await app_db.scalar(select(func.count()).select_from(AuditEvent))
+        base = "https://test/api/yjs/" + doc_id
+        for query in ("", "?schema=1", "?schema=x", "?schema=-3", "?schema="):
+            async with aconnect_ws(base + query, client) as ws:
+                await expect_close(ws, 4426)
+        assert ROOMS == {}
+        async with aconnect_ws(base, anon) as ws:
+            await expect_close(ws, 4401)
+        # 없는 문서도 옛 번호면 같은 4426 이다(문서 조회보다 앞 — 존재 여부로 갈리지 않는다)
+        async with aconnect_ws(f"https://test/api/yjs/{uuid.uuid4()}", client) as ws:
+            await expect_close(ws, 4426)
+        # 버전이 낮은 것은 권한 거부가 아니다 — 감사에 남기지 않는다
+        assert await app_db.scalar(select(func.count()).select_from(AuditEvent)) == before
+        # 더 높은 번호(나중 화면)는 받는다
+        async with aconnect_ws(base + "?schema=3", client) as ws:
+            assert await ws.receive_bytes()
