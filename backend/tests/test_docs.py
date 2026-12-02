@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from httpx import AsyncClient
-from sqlalchemy import event, select
+from sqlalchemy import event, func, select, update
 from sqlalchemy.engine import Engine
 
 from app import audit
@@ -150,6 +150,7 @@ async def test_folders_and_tree(client: AsyncClient, users: Users, app_db) -> No
         "deleted_at",
         "ai_source",
         "locked",
+        "pinned_at",
     }
 
 
@@ -745,6 +746,90 @@ async def test_lists_do_not_load_doc_bodies(client: AsyncClient, users: Users, a
     assert (r.status_code, r.json()["snapshot"]) == (201, SNAP)
 
 
+async def test_workspace_pin(client: AsyncClient, users: Users, app_db) -> None:
+    """상단 고정(README 81) — 임원만 걸고 푼다(403 + 감사). 트리에 고정 시각이 실리고, 내용 변경이 아니라
+    「이어서 작업」 순서·마지막 편집자는 그대로다. 잠긴 문서도 고정된다."""
+    root = await _root(app_db)
+    await login(client, "donghyun@zenith.co.kr")
+    doc = await _doc(client, root.id, "취업규칙")
+    doc_url, folder_url = f"/api/docs/{doc['id']}", f"/api/folders/{root.id}"
+    assert doc["pinned_at"] is None
+
+    for url in (doc_url, folder_url):
+        r = await client.patch(url, json={"pinned": True}, headers=csrf(client))
+        assert r.status_code == 403 and r.json()["code"] == "FORBIDDEN", url
+    denied = (
+        await app_db.execute(select(AuditEvent).where(AuditEvent.kind == "acl.denied"))
+    ).scalars()
+    assert {str(d.target_id) for d in denied} == {doc["id"], str(root.id)}
+
+    # 수정 시각을 과거로 심어 둔다 — 테스트는 한 트랜잭션이라 now() 가 고정이어서, 그대로 두면 시각이 올라가도 못 본다
+    long_ago = datetime(2026, 1, 1, tzinfo=UTC)
+    await app_db.execute(
+        update(Document).where(Document.id == uuid.UUID(doc["id"])).values(updated_at=long_ago)
+    )
+    await app_db.flush()
+    await login(client, "jaeho@zenith.co.kr")
+    r = await client.patch(doc_url, json={"pinned": True}, headers=csrf(client))
+    assert r.status_code == 200 and r.json()["pinned_at"] is not None
+    at = r.json()["pinned_at"]
+    assert (
+        datetime.fromisoformat(r.json()["updated_at"]) == long_ago
+    )  # 고정은 수정 시각을 안 올린다
+    # 스위치(잠금·AI 근거)도 같다. 제목을 바꾸면 올라간다
+    for body in ({"ai_source": False}, {"ai_source": True, "pinned": True}):
+        r = await client.patch(doc_url, json=body, headers=csrf(client))
+        assert datetime.fromisoformat(r.json()["updated_at"]) == long_ago, body
+    r = await client.patch(doc_url, json={"title": "취업규칙"}, headers=csrf(client))
+    assert datetime.fromisoformat(r.json()["updated_at"]) > long_ago
+    await app_db.execute(
+        update(Document)
+        .where(Document.id == uuid.UUID(doc["id"]))
+        .values(updated_at=long_ago, updated_by=users.lead.id)
+    )
+    await app_db.flush()
+    # 또 고정해도 시각은 그대로(순서가 안 흔들린다), 감사도 한 줄
+    r = await client.patch(doc_url, json={"pinned": True}, headers=csrf(client))
+    assert r.json()["pinned_at"] == at
+    r = await client.patch(folder_url, json={"pinned": True}, headers=csrf(client))
+    assert r.status_code == 200 and r.json()["pinned_at"] is not None
+    logged = (
+        await app_db.execute(select(AuditEvent).where(AuditEvent.kind == "docs.pinned"))
+    ).scalars()
+    assert sorted(((str(e.target_id), e.detail) for e in logged), key=lambda x: x[1]["kind"]) == [
+        (doc["id"], {"kind": "doc", "pinned": True}),
+        (str(root.id), {"kind": "folder", "pinned": True}),
+    ]
+    # 트리 — 사원도 고정된 것을 본다
+    await login(client, "sujin@zenith.co.kr")
+    tree = (await client.get("/api/tree")).json()
+    assert [f["pinned_at"] is not None for f in tree["folders"] if f["id"] == str(root.id)] == [
+        True
+    ]
+    assert [d["pinned_at"] for d in tree["docs"] if d["id"] == doc["id"]] == [at]
+
+    # 잠긴 문서도 고정을 푼다(내용 변경이 아니다). 다른 칸과 같이 보내면 그 칸은 423 그대로
+    await login(client, "jaeho@zenith.co.kr")
+    await client.patch(doc_url, json={"locked": True}, headers=csrf(client))
+    r = await client.patch(doc_url, json={"pinned": False, "title": "x"}, headers=csrf(client))
+    assert r.status_code == 423
+    assert (await client.get(doc_url)).json()["pinned_at"] == at  # 거절된 요청은 고정도 안 바꾼다
+    r = await client.patch(doc_url, json={"pinned": False}, headers=csrf(client))
+    assert r.status_code == 200 and r.json()["pinned_at"] is None and r.json()["locked"] is True
+    unpinned = await app_db.scalar(
+        select(func.count())
+        .select_from(AuditEvent)
+        .where(
+            AuditEvent.kind == "docs.pinned", AuditEvent.detail["pinned"].as_boolean().is_(False)
+        )
+    )
+    assert unpinned == 1
+    r = await client.patch(
+        folder_url, json={"pinned": False, "title": "새 이름"}, headers=csrf(client)
+    )
+    assert r.status_code == 200 and r.json()["pinned_at"] is None and r.json()["title"] == "새 이름"
+
+
 async def test_doc_lock(client: AsyncClient, users: Users, app_db) -> None:
     """문서 잠금(README 70) — 임원만 켜고 끈다(403 + 감사). 잠긴 문서는 임원도 내용을 못 바꾼다(423), 읽기·댓글은 된다."""
     root = await _root(app_db)
@@ -814,3 +899,33 @@ async def test_doc_lock(client: AsyncClient, users: Users, app_db) -> None:
     assert r.status_code == 200 and r.json()["title"] == "바꾼 제목"
     r = await client.patch(url, json={"locked": None}, headers=csrf(client))
     assert r.status_code == 422
+
+
+async def test_pin_is_not_committed_by_a_later_denial(
+    client: AsyncClient, users: Users, app_db
+) -> None:
+    """고정과 같이 보낸 다른 칸이 403 으로 거절되면 고정도 남지 않는다(리뷰) — 개인 폴더 문서의 잠금은 주인만이라,
+    볼 사람으로 지정된 임원이 `{pinned, locked}` 를 보내면 잠금 거부가 감사를 commit 한다."""
+    await _root(app_db)
+    await login(client, "sujin@zenith.co.kr")
+    r = await client.post(
+        "/api/folders",
+        json={"title": "내 것", "private": True, "allowed_users": [str(users.exec.id)]},
+        headers=csrf(client),
+    )
+    assert r.status_code == 201, r.text
+    doc = await _doc(client, r.json()["id"], "내 메모")
+    url = f"/api/docs/{doc['id']}"
+    await login(client, "jaeho@zenith.co.kr")
+    r = await client.patch(url, json={"pinned": True, "locked": True}, headers=csrf(client))
+    assert r.status_code == 403
+    assert (await client.get(url)).json()["pinned_at"] is None
+    assert (
+        await app_db.scalar(
+            select(func.count()).select_from(AuditEvent).where(AuditEvent.kind == "docs.pinned")
+        )
+        == 0
+    )
+    # 고정만 보내면 된다 — 볼 수 있는 임원이다(README 81 d)
+    r = await client.patch(url, json={"pinned": True}, headers=csrf(client))
+    assert r.status_code == 200 and r.json()["pinned_at"] is not None

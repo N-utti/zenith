@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
+from sqlalchemy.orm.attributes import flag_modified
 
 from app import acl, audit, convert, storage, ydoc
 from app.ai import embed
@@ -92,6 +93,8 @@ class FolderOut(BaseModel):
     ]  # 등급과 무관하게 여는 사람들(임원만 바꾼다). 보는 사람 누구나 본다(15명 사내)
     # 개인 폴더(README 72)의 주인 — 값이 있으면 이 폴더와 그 아래는 주인만 본다(트리에 실려 왔다면 곧 나). 하위 폴더는 null
     owner_id: uuid.UUID | None
+    # 상단 고정(README 81) — 고정한 시각. 값이 있으면 화면이 트리 맨 위 「고정」 묶음에도 그린다(고정한 순)
+    pinned_at: datetime | None
 
 
 class FolderCreateIn(BaseModel):
@@ -110,6 +113,7 @@ class FolderPatchIn(BaseModel):
     sort: int | None = None
     min_role: MinRole | None = None  # 임원만
     allowed_users: list[uuid.UUID] | None = Field(None, max_length=200)  # 전체 교체, 임원만
+    pinned: bool | None = None  # 상단 고정·해제, 임원만(README 81)
 
 
 class DocOut(BaseModel):
@@ -122,6 +126,7 @@ class DocOut(BaseModel):
     ai_source: bool  # AI 어시스턴트가 이 문서를 근거로 써도 되는가 (README 43)
     # 잠금(README 70) — true 면 내용·제목·이동·휴지통이 423 `DOC_LOCKED`. 화면은 읽기 전용으로 연다
     locked: bool
+    pinned_at: datetime | None  # 상단 고정(README 81) — FolderOut 과 같다
 
 
 class DocDetail(DocOut):
@@ -143,6 +148,8 @@ class DocPatchIn(BaseModel):
     folder_id: uuid.UUID | None = None
     ai_source: bool | None = None
     locked: bool | None = None  # 임원만(403). 잠긴 문서는 이 칸 말고는 못 바꾼다(423)
+    # 상단 고정·해제, 임원만(README 81). 잠긴 문서도 된다(내용 변경이 아니다)
+    pinned: bool | None = None
 
 
 class TreeOut(BaseModel):
@@ -227,6 +234,7 @@ def _doc_out(doc: Document, editor: User | None) -> DocOut:
         deleted_at=doc.deleted_at,
         ai_source=doc.ai_source,
         locked=doc.locked,
+        pinned_at=doc.pinned_at,
     )
 
 
@@ -286,6 +294,7 @@ async def _folder_out(db: AsyncSession, folders: list[Folder]) -> list[FolderOut
             min_role=f.min_role,
             allowed_users=sorted(members.get(f.id, []), key=str),  # 응답 순서를 일정하게
             owner_id=f.owner_id,
+            pinned_at=f.pinned_at,
         )
         for f in folders
     ]
@@ -318,6 +327,50 @@ async def _assert_no_cycle(db: AsyncSession, folder_id: uuid.UUID, new_parent: u
             raise ApiError(422, "VALIDATION", "폴더를 자기 자신이나 하위 폴더로 옮길 수 없습니다.")
         cursor = (await db.execute(select(Folder.parent_id).where(Folder.id == cursor))).scalar()
     raise ApiError(422, "VALIDATION", "폴더가 너무 깊거나 상위 폴더에 고리가 있습니다.")
+
+
+async def _require_pin_editor(
+    db: AsyncSession, request: Request, user: User, item: Folder | Document
+) -> None:
+    """상단 고정·해제(README 81)는 전 직원 화면에 올리는 일이라 게시판 공지 고정처럼 임원만(403 + 감사).
+    세션에 아무것도 올리기 전에 부른다 — 여기의 commit 이 다른 변경을 같이 내보내지 않게."""
+    if user.role != "exec":
+        audit.record(
+            db,
+            "acl.denied",
+            request=request,
+            actor_id=user.id,
+            target_id=item.id,
+            detail={"path": request.url.path, "min_role": "exec"},
+        )
+        await db.commit()
+        raise ApiError(403, "FORBIDDEN", "상단 고정은 임원만 바꿀 수 있습니다.")
+
+
+def _keep_updated_at(doc: Document) -> None:
+    """내용이 아닌 칸(스위치·고정)만 바꾸는 UPDATE 가 수정 시각을 올리지 않게 한다. `updated_at` 은 ORM UPDATE 마다
+    now() 로 갱신되는 칸이라(models.py), 지금 값을 SET 에 넣어 그 갱신을 막는다. 안 하면 고정·잠금만 눌러도
+    그 문서가 「이어서 작업」 맨 위로 뛴다(Codex 리뷰, 서로 다른 트랜잭션으로 확인)."""
+    flag_modified(doc, "updated_at")
+
+
+def _set_pinned(
+    db: AsyncSession, request: Request, user: User, item: Folder | Document, pinned: bool
+) -> None:
+    """고정 시각을 적는다 — 요청의 다른 검사가 다 끝난 뒤, 마지막 commit 바로 앞에서 부른다. 먼저 적으면 뒤따르는
+    거부(개인 폴더 문서의 잠금 403)가 감사를 commit 하며 고정까지 내보낸다(리뷰).
+    이미 고정된 것을 또 고정해도 시각은 그대로다(순서가 흔들리지 않게)."""
+    if pinned == (item.pinned_at is not None):
+        return
+    item.pinned_at = _now() if pinned else None
+    audit.record(
+        db,
+        "docs.pinned",
+        request=request,
+        actor_id=user.id,
+        target_id=item.id,
+        detail={"kind": "folder" if isinstance(item, Folder) else "doc", "pinned": pinned},
+    )
 
 
 def _version_out(version: DocVersion, author: User | None) -> VersionOut:
@@ -429,6 +482,7 @@ async def create_folder(
 async def update_folder(
     id: uuid.UUID,
     body: FolderPatchIn,
+    request: Request,
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ) -> FolderOut:
@@ -439,6 +493,9 @@ async def update_folder(
         raise ApiError(404, "NOT_FOUND", "없는 폴더입니다.")
     changes = body.model_dump(exclude_unset=True)
     allowed = changes.pop("allowed_users", "unset")
+    pinned = changes.pop("pinned", None)
+    if pinned is not None:
+        await _require_pin_editor(db, request, user, folder)
     # 개인 폴더 자체(이름·정렬·볼 사람)는 주인만 고친다(README 74) — 주인이 고른 사람은 안을 보고 고칠 뿐이다
     acl.require_private_owner(user, folder.owner_id)
     own_private = folder.owner_id is not None  # 여기까지 왔으면 내 개인 폴더다
@@ -485,6 +542,8 @@ async def update_folder(
         setattr(folder, key, value)
     if allowed != "unset":
         await _set_members(db, folder, allowed)
+    if pinned is not None:
+        _set_pinned(db, request, user, folder, pinned)
     await db.commit()
     await db.refresh(folder)
     return (await _folder_out(db, [folder]))[0]
@@ -804,6 +863,15 @@ async def update_doc(
 ) -> DocOut:
     doc = await _get_doc(db, id, user=user, lock=True)
     changes = body.model_dump(exclude_unset=True)
+    pinned = changes.pop("pinned", None)
+    if pinned is not None:
+        # 고정은 내용 변경이 아니다 — 잠긴 문서도 되고, 「이어서 작업」 순서·마지막 편집자를 건드리지 않는다
+        await _require_pin_editor(db, request, user, doc)
+        if not changes:
+            _set_pinned(db, request, user, doc, pinned)
+            _keep_updated_at(doc)
+            await db.commit()
+            await db.refresh(doc)
     if not changes:
         editor = await db.get(User, doc.updated_by) if doc.updated_by else None
         return _doc_out(doc, editor)  # 빈 본문으로 "이어서 작업" 순서를 흔들지 않는다
@@ -865,9 +933,10 @@ async def update_doc(
         setattr(doc, key, value)
     if changes.keys() - {"ai_source", "locked"}:
         doc.updated_by = user.id
-        doc.updated_at = (
-            _now()
-        )  # 제목만 바뀌어도 "이어서 작업" 순서에 잡히게. 스위치만은 내용 변경이 아니다
+        # 제목만 바뀌어도 "이어서 작업" 순서에 잡히게
+        doc.updated_at = _now()
+    else:
+        _keep_updated_at(doc)  # 스위치만은 내용 변경이 아니다
     if "ai_source" in changes:
         # 「AI 에 보내지 않을 문서」를 누가 다시 켰는지 추적할 수 있게(문서는 권한 구분이 없어 누구나 토글한다)
         audit.record(
@@ -887,6 +956,8 @@ async def update_doc(
             target_id=doc.id,
             detail={"locked": changes["locked"]},
         )
+    if pinned is not None:
+        _set_pinned(db, request, user, doc, pinned)
     await db.commit()
     if hidden:
         await yjs.kick_others(doc.id, user.id)
