@@ -126,7 +126,7 @@ function PresenceBar({ session }: { session: CollabSession }) {
 /**
  * 댓글과 버전 기록, 이 문서에 대한 AI 질문이 같은 자리를 나눠 쓴다.
  *
- * 데스크톱에서는 본문 오른쪽 320px 에 늘 펼쳐져 있다. 모바일에서는 본문 아래로 내려오는데,
+ * 데스크톱에서는 본문 오른쪽 320~448px(화면이 넓을수록 넓다)에 늘 펼쳐져 있다. 모바일에서는 본문 아래로 내려오는데,
  * 늘 펼쳐 두면 본문이 화면의 1/3 로 줄어든다. 그래서 좁은 폭에서는 탭 줄만 남기고 접어 두고,
  * 탭을 눌러 펼친다(같은 탭을 다시 누르면 접힌다).
  *
@@ -389,7 +389,9 @@ function DocSidebar({
           } as CSSProperties
         }
         className={cn(
-          'border-line bg-surface flex min-h-0 w-full flex-col border-t max-lg:shrink-0 max-lg:pointer-coarse:rounded-t-xl lg:w-80 lg:border-t-0 lg:border-l',
+          // 넓은 화면에서는 패널을 넓힌다(댓글이 좁아 읽기 어렵다는 사용자 제보). 문서 칸의 40% 까지만이라
+          // 문서 둘을 나란히 열어 칸이 좁을 때는 320px 로 돌아간다. 본문이 더 좁아지지 않는다.
+          'border-line bg-surface flex min-h-0 w-full flex-col border-t max-lg:shrink-0 max-lg:pointer-coarse:rounded-t-xl lg:w-80 lg:border-t-0 lg:border-l xl:w-[clamp(20rem,40%,24rem)] 2xl:w-[clamp(20rem,40%,28rem)]',
           hidden && 'lg:hidden',
           'motion-safe:max-lg:transition-[height] motion-safe:max-lg:duration-500 motion-safe:max-lg:ease-[cubic-bezier(0.32,0.72,0,1)]',
           !full && 'max-lg:pointer-coarse:touch-none max-lg:pointer-coarse:[&_*]:touch-none',

@@ -162,7 +162,7 @@ export function CommentPanel({
 
   return (
     <>
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
         {isPending && <Spinner />}
         {data?.items.length === 0 && <p className="text-subtle text-sm">첫 댓글을 남겨 보세요.</p>}
         {data?.items.map((comment) => {
@@ -181,13 +181,13 @@ export function CommentPanel({
                     type="button"
                     onClick={() => onJump(comment.block_id!)}
                     title="본문에서 이 블록 보기"
-                    className="bg-sunken text-muted hover:text-fg mt-1 flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors"
+                    className="bg-sunken text-muted hover:text-fg mt-1.5 flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-[13px] transition-colors"
                   >
-                    <Quote className="size-3 shrink-0" />
+                    <Quote className="size-3.5 shrink-0" />
                     <span className="truncate">{quote}</span>
                   </button>
                 ) : (
-                  <p className="bg-sunken text-subtle mt-1 rounded-md px-2 py-1 text-xs">
+                  <p className="bg-sunken text-subtle mt-1.5 rounded-md px-2.5 py-1.5 text-[13px]">
                     삭제된 블록
                   </p>
                 ))}

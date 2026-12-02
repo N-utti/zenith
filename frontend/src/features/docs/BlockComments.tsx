@@ -272,7 +272,7 @@ function BlockCommentPopover({
       style={{ top }}
       // 본문 오른쪽 끝에 맞춘다(말풍선 바로 아래). 좁은 화면에서는 본문 폭까지만.
       // overflow 를 걸지 않는다. 사람 목록(@)이 입력칸 위로 창 밖까지 뜬다.
-      className="border-line bg-surface absolute right-0 z-20 w-80 max-w-full scroll-mb-4 rounded-xl border shadow-lg"
+      className="border-line bg-surface absolute right-0 z-20 w-96 max-w-full scroll-mb-4 rounded-xl border shadow-lg"
       onKeyDown={(e) => {
         // 사람 목록이 떠 있으면 Esc 는 그 목록을 닫는 데 쓰인다(MentionTextarea 가 먼저 받는다).
         if (e.key !== 'Escape' || e.defaultPrevented) return
@@ -284,7 +284,7 @@ function BlockCommentPopover({
       }}
     >
       {comments.length > 0 && (
-        <div ref={listRef} className="max-h-64 space-y-2 overflow-y-auto px-4 pt-3">
+        <div ref={listRef} className="max-h-64 space-y-3 overflow-y-auto px-4 pt-3 pointer-fine:max-h-96">
           {comments.map((comment) => (
             <CommentRow
               key={comment.id}
