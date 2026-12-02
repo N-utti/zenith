@@ -77,9 +77,9 @@ VITE_SERVER_ORIGIN=https://192.168.219.8
 Tailscale 을 깔지 않은 PC 에서는 서버에 닿지 못해 로그인 화면이 「서버에 연결할 수 없습니다.」를 띄운다.
 이 주소는 Caddy 자체 CA 인증서라 **PC 마다 루트 인증서를 한 번 넣어야 한다**(`infra/README.md` 의 TLS · 사이트 이름 절, 사내망 HTTPS).
 
-설치 후에 서버가 옮겨 갔다면 재빌드 없이도 바꿀 수 있다.
-개발자 도구 콘솔에서 `localStorage.setItem('zenith.serverOrigin', 'https://새주소')` 후 재시작(경로 없이 주소만).
-(빌드 기본값보다 이 값이 우선한다. `frontend/src/lib/serverOrigin.ts`)
+서버가 옮겨 가면 새 주소로 다시 빌드해 배포한다. 옛 서버가 살아 있는 동안 업데이트로 내보내면 직원이 다시 깔 필요가 없다.
+개발 빌드(`npm run dev`)에서만 콘솔의 `localStorage.setItem('zenith.serverOrigin', 'https://주소')` 로 붙는 서버를 바꿀 수 있다
+(`frontend/src/lib/serverOrigin.ts`). 배포본은 이 값을 읽지 않는다. 저장소의 한 줄로 붙는 서버가 바뀌면 안 되기 때문이다.
 
 그림(`<img>`·CSS `url()`)은 앱 자신과 이 서버 주소에서만 받는다. 셸 정책(`tauri.conf.json` 의 `img-src`)은 서버 주소를 몰라 열려 있고,
 웹앱이 켜질 때 지금 붙은 서버 주소로 정책을 하나 더 건다(`frontend/src/lib/desktop.ts` 의 `restrictImageSources`).
