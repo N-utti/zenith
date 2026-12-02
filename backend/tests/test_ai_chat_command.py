@@ -193,6 +193,39 @@ async def test_command_reads_channel_attachment(
     assert SearchingProvider.turns[0][0]["content"] == "이 파일 요약"
 
 
+@pytest.mark.usefixtures("minio_bucket")
+async def test_command_sees_channel_picture(app: FastAPI, users: Users, app_db, monkeypatch) -> None:
+    """채팅 /ai 에 실린 사진은 질문에 그림 블록으로 간다(README 80)."""
+    from .test_ai_attachments import image_bytes
+
+    monkeypatch.setattr(chat_command, "get_provider", lambda: Bot())
+    SearchingProvider.systems, SearchingProvider.turns = [], []
+    channel = await make_channel(app_db, [users.member])
+    async with ws_client(app) as a:
+        await login(a, "sujin@zenith.co.kr")
+        up = await a.post(
+            f"/api/channels/{channel.id}/attachments",
+            files={"file": ("화면.png", image_bytes((40, 20)), "image/png")},
+            headers=csrf(a),
+        )
+        assert up.status_code in (200, 201), up.text
+        async with aconnect_ws(WS, a) as a_ws:
+            await send(
+                a_ws,
+                op="msg",
+                channel_id=str(channel.id),
+                body="/ai 이 화면 뭐야",
+                attachments=[up.json()],
+            )
+            await recv_until(a_ws, "msg")
+            await recv_until(a_ws, "msg", timeout=5.0)
+    content = SearchingProvider.turns[0][0]["content"]
+    assert [b["type"] for b in content] == ["image", "text"] and content[1]["text"] == "이 화면 뭐야"
+    assert content[0]["source"]["media_type"] == "image/jpeg"
+    block = next(b["text"] for b in SearchingProvider.systems[0] if "<첨부>" in b["text"])
+    assert "[1] 《화면.png》 (사진 — 1번째 그림)" in block
+
+
 async def test_failure_posts_short_message(app: FastAPI, users: Users, app_db, monkeypatch) -> None:
     class Broken:
         def models(self):

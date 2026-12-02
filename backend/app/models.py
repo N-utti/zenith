@@ -512,6 +512,8 @@ class AiMessage(Base):
     msg_role: Mapped[str] = mapped_column(Text, nullable=False)  # user|assistant
     body: Mapped[str] = mapped_column(Text, nullable=False)
     citations: Mapped[list | None] = mapped_column(JSONB)  # 각주 매핑 (04 §8.1)
+    # 질문에 실은 첨부 [{id, name}] — 화면이 말풍선에 그린다(README 80). 03 에 없는 칸. 원본은 7일 뒤 지워져도 이름은 남는다
+    attachments: Mapped[list | None] = mapped_column(JSONB)
     feedback: Mapped[int | None] = mapped_column(Integer)  # 1 도움돼요 / -1
     created_at: Mapped[datetime] = (
         created_at_col()

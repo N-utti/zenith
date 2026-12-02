@@ -129,9 +129,10 @@ def _plain_title(title: str) -> str:
 
 
 async def _attachment_block(
-    channel_id: uuid.UUID, attachments: list[dict], sources: list
+    channel_id: uuid.UUID, attachments: list[dict], sources: list, images: list[dict]
 ) -> str | None:
-    """메시지에 실린 채널 첨부(최대 3)를 51 의 추출기로 읽어 `<첨부>` 블록으로. 못 읽는 파일은 한 줄 알림."""
+    """메시지에 실린 채널 첨부(최대 3)를 51 의 추출기로 읽어 `<첨부>` 블록으로. 못 읽는 파일은 한 줄 알림.
+    사진(README 80)은 블록에 이름만 적고 `images` 에 그림 블록을 쌓는다."""
     from app.routers import ai as ai_router  # 순환 import 회피(ai_router 가 realtime 을 모른다)
     from app.routers.channels import attachment_key, parse_attachment_url
 
@@ -153,6 +154,28 @@ async def _attachment_block(
             async with (
                 ai_router._extract_slots
             ):  # 업로드 경로와 같은 가드(동시 2건·60초, 보안 리뷰)
+                if extract.is_image(key_name):
+                    jpeg = await asyncio.wait_for(
+                        asyncio.to_thread(extract.image_jpeg, got[0]),
+                        ai_router.ATTACH_EXTRACT_TIMEOUT_S,
+                    )
+                    images.append(extract.image_block(jpeg))
+                    n = len(sources) + 1
+                    sources.append(
+                        ai_router.Citation(
+                            n=n,
+                            type="file",
+                            to=str(a.get("url", "")),
+                            doc_id=None,
+                            title=name,
+                            quote="",
+                            path="첨부",
+                        )
+                    )
+                    lines.append(
+                        f"[{n}] 《{ai_router._body(name)}》 (사진 — {len(images)}번째 그림)"
+                    )
+                    continue
                 text = await asyncio.wait_for(
                     asyncio.to_thread(extract.extract, key_name, got[0]),
                     ai_router.ATTACH_EXTRACT_TIMEOUT_S,
@@ -230,7 +253,12 @@ async def _history(
     ).all()
     lines: list[str] = []
     used = 0
-    for author_id, name, body, attachments in rows:  # 최근 것부터 — 한도를 넘으면 오래된 쪽을 버린다
+    for (
+        author_id,
+        name,
+        body,
+        attachments,
+    ) in rows:  # 최근 것부터 — 한도를 넘으면 오래된 쪽을 버린다
         if author_id == bot_id:
             # 서버가 붙인 「근거:」 줄은 늘 마지막이다 — 본문에 같은 글귀가 있어도 거기서 자르지 않는다
             body = _CITE_RE.sub("", body.rsplit("\n\n근거: ", 1)[0])
@@ -294,7 +322,8 @@ async def reply(
             await (
                 db.commit()
             )  # 감사 행 + 봇 계정 — 파일을 읽고 공급자를 기다리는 동안 커넥션을 쥐지 않는다
-            attach_block = await _attachment_block(channel_id, attachments, sources)
+            images: list[dict] = []
+            attach_block = await _attachment_block(channel_id, attachments, sources, images)
             blocks: list[dict[str, object]] = [{"type": "text", "text": ai_router.SYSTEM_PROMPT}]
             if rules_block is not None:
                 blocks.append(
@@ -317,7 +346,13 @@ async def reply(
                     "블록이 없으면 다른 대화는 모른다. 답은 채팅 메시지 한 개 분량으로 간결하게.",
                 }
             )
-            messages: list = [{"role": "user", "content": question or "첨부 파일을 요약해 줘"}]
+            asked = question or "첨부 파일을 요약해 줘"
+            messages: list = [
+                {
+                    "role": "user",
+                    "content": [*images, {"type": "text", "text": asked}] if images else asked,
+                }
+            ]
             parts: list[str] = []
             last_round: list[str] = []
 
