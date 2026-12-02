@@ -57,6 +57,8 @@ export function AiComposer({
 
   // 첨부도 보낸 뒤에 남는다(참고 문서와 같은 이유). 올리는 중에는 보내지 않는다. 첨부 없이 나가 버린다.
   // 되살린 첨부는 글자 수를 모른다(서버가 대화에 이름만 남긴다).
+  // ponytail: 입력창이 새로 그려지면(⌘K 검색어) 칩이 마지막 질문의 첨부로 돌아간다. 그 사이 지우거나 붙인 것은
+  // 잃는다. 거슬리면 칩 상태를 `AiPage` 로 올린다.
   const [attachments, setAttachments] = useState<Chip[]>(adopt.files)
   const [uploading, setUploading] = useState(0)
   // 이전 렌더 기억 패턴(effect 아님). 거절이면 서버가 어느 첨부를 거절했는지 몰라 전부 비운 목록이 온다.
@@ -80,7 +82,10 @@ export function AiComposer({
     for (const file of fits.slice(0, Math.max(room, 0))) {
       setUploading((n) => n + 1)
       uploadAiAttachment(file)
-        .then((uploaded) => setAttachments((list) => [...list, uploaded]))
+        // 올리는 사이 칩이 갈아 끼워졌을 수 있다(다른 대화를 열었다). 자리가 없으면 버린다. 넘치면 422 다.
+        .then((uploaded) =>
+          setAttachments((list) => (list.length < MAX_ATTACHMENTS ? [...list, uploaded] : list)),
+        )
         .catch((cause: unknown) =>
           toast.error(
             `${file.name}: ${cause instanceof ApiError && cause.message ? cause.message : '업로드하지 못했습니다.'}`,
@@ -209,10 +214,11 @@ export function AiComposer({
             maxLength={30000}
             // 화면 갈무리는 파일로 저장하지 않고 붙여넣는다. 파일이 든 붙여넣기는 첨부로 올린다.
             onPaste={(e) => {
-              const files = [...e.clipboardData.files]
-              if (files.length === 0) return
+              // 글이 같이 든 클립보드(엑셀 칸을 복사하면 글과 그림이 함께 온다)는 글로 붙게 둔다. 채팅 입력창과 같다.
+              const data = e.clipboardData
+              if (data.files.length === 0 || data.types.includes('text/plain')) return
               e.preventDefault()
-              attach(files)
+              attach([...data.files])
             }}
             aria-label="AI에게 물어보기"
             placeholder="위키에 물어보거나, 템플릿으로 문서를 작성하세요"

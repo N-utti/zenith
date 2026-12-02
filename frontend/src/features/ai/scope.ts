@@ -40,6 +40,9 @@ const ATTACH_TTL_MS = 7 * 24 * 60 * 60 * 1000
  * 대화를 다시 열었을 때 입력창에 되살릴 첨부: 마지막 내 질문에 실었던 것.
  * AI 는 대화 기록에서 글만 다시 읽는다. 이어 묻는 질문에도 실어야 같은 파일·사진을 본다.
  * 7일이 지난 질문의 첨부는 서버에서 지워졌으니 되살리지 않는다(되살리면 다음 질문이 422 로 한 번 실패한다).
+ * ponytail: 서버는 올린 시각부터 7일을 세는데 화면은 질문 시각만 안다. 며칠 전에 올려 여러 번 실은 첨부는
+ * 되살아났다가 한 번 거절될 수 있다(그러면 칩을 비우고 첨부 없이 다시 묻는다). 정확히 하려면 서버가
+ * 첨부마다 올린 시각을 내려줘야 한다.
  */
 export function reusableFiles(messages: AiMessage[], now = Date.now()): SentFile[] {
   const last = messages.findLast((message) => message.role === 'user')

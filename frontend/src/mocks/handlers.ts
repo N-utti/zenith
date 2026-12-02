@@ -224,6 +224,8 @@ const AI_SESSIONS = new Map<
 interface AiJob {
   owner: string
   message: string
+  /** 질문에 실은 첨부의 이름(백엔드 #701). 답을 만드는 동안에도 말풍선에 그린다. */
+  attachments: Schema<'MessageAttachment'>[] | null
   startedAt: string
   events: [string, unknown][]
   done: boolean
@@ -2033,9 +2035,13 @@ export const handlers = [
       messages: [],
     }
     AI_SESSIONS.set(sessionId, saved)
+    // 질문에 실은 첨부의 이름을 남긴다(백엔드 #698). 없으면 null.
+    const sent =
+      attachIds.length > 0 ? attachIds.map((id, i) => ({ id, name: files[i]!.name })) : null
     const job: AiJob = {
       owner: user.id,
       message,
+      attachments: sent,
       startedAt,
       events: [],
       done: false,
@@ -2072,11 +2078,7 @@ export const handlers = [
             id: crypto.randomUUID(),
             role: 'user',
             body: message,
-            // 질문에 실은 첨부의 이름을 남긴다(백엔드 #698). 없으면 null.
-            attachments:
-              attachIds.length > 0
-                ? attachIds.map((id, i) => ({ id, name: files[i]!.name }))
-                : null,
+            attachments: sent,
             created_at: startedAt,
           },
           {
@@ -2140,7 +2142,9 @@ export const handlers = [
       model: AI_MODELS[0]!.name,
       created_at: saved.createdAt,
       messages: saved.messages,
-      pending: job ? { message: job.message, started_at: job.startedAt } : null,
+      pending: job
+        ? { message: job.message, started_at: job.startedAt, attachments: job.attachments }
+        : null,
     })
   }),
 

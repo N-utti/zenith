@@ -4355,6 +4355,8 @@ export interface components {
              * Format: date-time
              */
             started_at: string;
+            /** Attachments */
+            attachments?: components["schemas"]["MessageAttachment"][] | null;
         };
         /** PersonOut */
         PersonOut: {

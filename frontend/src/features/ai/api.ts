@@ -305,7 +305,11 @@ export function useAsk(store: ThreadStore = aiThread) {
  * 이어 받다 실패하면 다시 읽어 서버에 남은 대로 그리고 실패로 알린다.
  * 이 탭이 이미 받는 중이면 하지 않는다. 받는 루프가 스토어를 채우고 있다.
  */
-export async function restoreThread(store: ThreadStore = aiThread) {
+export async function restoreThread(
+  store: ThreadStore = aiThread,
+  /** 대화를 읽은 직후에 한 번. 진행 중인 질문까지 붙은 메시지들을 받는다. */
+  onLoaded?: (messages: AiMessage[]) => void,
+) {
   if (store.getThread().busy) return
   const turn = turnOf(store)
   const load = async () => {
@@ -318,12 +322,28 @@ export async function restoreThread(store: ThreadStore = aiThread) {
       throw error
     }
   }
+  // 이어 받기는 답이 끝날 때까지(수십 초) 걸린다. 읽은 대화는 그 전에 알린다. 못 읽었어도 알린다(빈 대화).
+  const loaded = () => {
+    if (live(turn)) onLoaded?.(store.getThread().messages)
+  }
   store.setBusy(true)
   try {
-    const detail = await load()
-    if (!detail?.pending || !live(turn)) return
-    const { message, started_at } = detail.pending
-    store.appendMessage({ id: uuid(), role: 'user', body: message, createdAt: started_at })
+    const detail = await load().catch((error: unknown) => {
+      loaded()
+      throw error
+    })
+    const pending = live(turn) ? detail?.pending : null
+    if (pending)
+      store.appendMessage({
+        id: uuid(),
+        role: 'user',
+        body: pending.message,
+        attachments: pending.attachments ?? undefined,
+        createdAt: pending.started_at,
+      })
+    loaded()
+    if (!pending) return
+    const { message } = pending
     try {
       await resume(turn, uuid(), message, true)
     } catch (error) {

@@ -60,9 +60,9 @@ export function AiPage() {
   useEffect(() => {
     ask.reset()
     if (messages.length > 0) return
-    restoreThread()
-      // 되읽은 대화의 마지막 질문에 실었던 첨부를 입력창에 되살린다. 없는 대화면 앞 대화의 칩이 비워진다.
-      .then(() => setChips(reusableFiles(aiThread.getThread().messages)))
+    // 되읽은 대화의 마지막 질문에 실었던 첨부를 입력창에 되살린다. 없거나 못 읽은 대화면 앞 대화의 칩이 비워진다.
+    // 답을 이어 받는 동안 붙인 칩을 지우지 않게, 이어 받기가 끝난 뒤가 아니라 읽은 직후에 한다.
+    restoreThread(aiThread, (loaded) => setChips(reusableFiles(loaded)))
       .catch((error: unknown) =>
         toast.error(error instanceof Error ? error.message : '대화를 불러오지 못했습니다.'),
       )
