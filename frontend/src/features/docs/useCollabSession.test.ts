@@ -1,7 +1,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
-import { useCollabSession } from './useCollabSession'
+import { COLLAB_SCHEMA, setCollabTitle, useCollabSession } from './useCollabSession'
 
 const cache = vi.hoisted(() => ({
   usable: true,
@@ -14,7 +14,11 @@ const cache = vi.hoisted(() => ({
 }))
 const toastError = vi.hoisted(() => vi.fn())
 vi.mock('@/components/ui/ToastContext', () => ({ toastApi: { error: toastError } }))
-const relay = vi.hoisted(() => ({ closed: [] as ((event: { code: number }) => void)[], opened: 0 }))
+const relay = vi.hoisted(() => ({
+  closed: [] as ((event: { code: number }) => void)[],
+  opened: 0,
+  options: [] as unknown[],
+}))
 const invalidated = vi.hoisted(() => [] as unknown[])
 const detail = vi.hoisted(() => ({ status: 'error' }))
 
@@ -56,8 +60,10 @@ vi.mock('y-indexeddb', () => ({
 vi.mock('y-websocket', () => ({
   WebsocketProvider: class {
     synced = true
-    constructor() {
+    awareness = { setLocalState() {} }
+    constructor(_url: string, _room: string, _doc: unknown, options: unknown) {
       relay.opened++
+      relay.options.push(options)
     }
     disconnect() {}
     on(event: string, callback: (event: { code: number }) => void) {
@@ -136,7 +142,9 @@ test('잠긴 문서에 편집을 보내 닫히면(4423) 사본을 다 지운 뒤
     expect(cache.cleared).toContain('zenith.doc.e')
     expect(invalidated).toEqual([['tree'], ['documents', 'e']])
     // 친 글이 사라진 이유를 알린다.
-    expect(toastError).toHaveBeenCalledWith('문서가 잠겨 있어 이 기기에서 수정한 내용은 저장되지 않았습니다.')
+    expect(toastError).toHaveBeenCalledWith(
+      '문서가 잠겨 있어 이 기기에서 수정한 내용은 저장되지 않았습니다.',
+    )
     // 지우기가 끝나기 전에 새 세션이 같은 사본을 열면 거절된 글을 도로 읽는다.
     expect(relay.opened).toBe(opened)
     await act(async () => release())
@@ -160,4 +168,38 @@ test('4423 뒤 사본을 못 지웠으면 그 문서는 사본 없이 다시 연
   } finally {
     cache.failClear = false
   }
+})
+
+test('릴레이 주소에 본문 스키마 번호를 싣는다', async () => {
+  relay.options.length = 0
+  await open('s')
+  void setCollabTitle('s', '제목').catch(() => undefined)
+  expect(relay.options).toEqual([
+    { params: { schema: String(COLLAB_SCHEMA) } },
+    { params: { schema: String(COLLAB_SCHEMA) } },
+  ])
+  // 제목 연결도 정리한다.
+  relay.closed.at(-1)!({ code: 4404 })
+})
+
+test('스키마가 낮다고 닫히면(4426) 새로 고침을 한 번 알리고 사본을 남긴 채 다시 붙지 않는다', async () => {
+  cache.cleared.length = 0
+  toastError.mockClear()
+  invalidated.length = 0
+  const { unmount } = await mount('h')
+  const opened = relay.opened
+  await act(async () => relay.closed.at(-1)!({ code: 4426 }))
+  expect(toastError).toHaveBeenCalledTimes(1)
+  expect(toastError).toHaveBeenCalledWith(
+    '새 버전이 나왔습니다. 새로 고침해 주세요(앱은 업데이트).',
+  )
+  expect(cache.cleared).toEqual([])
+  expect(invalidated).toEqual([])
+  expect(relay.opened).toBe(opened)
+  unmount()
+
+  // 제목 바꾸기도 같은 안내로 실패한다.
+  const renamed = setCollabTitle('h', '새 제목')
+  relay.closed.at(-1)!({ code: 4426 })
+  await expect(renamed).rejects.toThrow('새 버전이 나왔습니다')
 })

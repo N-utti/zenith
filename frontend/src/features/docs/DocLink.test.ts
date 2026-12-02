@@ -2,10 +2,11 @@ import { strFromU8, unzipSync } from 'fflate'
 import { Editor, generateHTML, generateJSON, type JSONContent } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { describe, expect, it } from 'vitest'
-import { docLinkAction, DocLink, pastedDocId, resolveDocLinks } from './DocLink'
+import { Slice } from '@tiptap/pm/model'
+import { docLinkAction, DocLink, DocLinkInput, pastedDocId, resolveDocLinks } from './DocLink'
 import { buildDocx } from './docx'
 import { FileChip } from './FileChip'
-import type { DocTreeData } from './types'
+import { DOC_DRAG_TYPE, type DocTreeData } from './types'
 
 const extensions = [StarterKit, FileChip, DocLink]
 const ID = '3f2b8c1e-0000-4000-8000-000000000001'
@@ -109,11 +110,15 @@ describe('누를 때', () => {
     expect(docLinkAction({ ...base, visible: false })).toBe('none')
   })
 
-  it('수식 키·가운데 클릭은 브라우저에 맡긴다', () => {
-    for (const key of ['ctrlKey', 'metaKey', 'shiftKey', 'altKey'] as const) {
+  it('Ctrl/⌘·가운데 클릭은 브라우저에 맡기고, Shift/Alt 클릭은 가로챈다', () => {
+    for (const key of ['ctrlKey', 'metaKey'] as const) {
       expect(docLinkAction({ ...base, event: { ...click, [key]: true } })).toBe('browser')
     }
     expect(docLinkAction({ ...base, event: { ...click, button: 1 } })).toBe('browser')
+    // 데스크톱 셸에서 Shift 클릭은 주소창 없는 새 창이 뜬다.
+    for (const key of ['shiftKey', 'altKey'] as const) {
+      expect(docLinkAction({ ...base, event: { ...click, [key]: true } })).toBe('split')
+    }
   })
 })
 
@@ -154,6 +159,18 @@ describe('내보내기', () => {
     ])
   })
 
+  it('링크 서식 안의 칩도 링크는 문서 주소 하나만 단다', () => {
+    const linked: JSONContent = {
+      type: 'docLink',
+      attrs: { docId: ID },
+      marks: [{ type: 'bold' }, { type: 'link', attrs: { href: 'https://a.com' } }],
+    }
+    expect(resolveDocLinks(linked, tree, 'https://zenith.example').marks).toEqual([
+      { type: 'bold' },
+      { type: 'link', attrs: { href: `https://zenith.example/docs/${ID}` } },
+    ])
+  })
+
   it('docx 에 제목과 문서 주소 링크가 실린다', () => {
     const doc = resolveDocLinks(body, tree, 'https://zenith.example')
     const zip = unzipSync(
@@ -167,5 +184,84 @@ describe('내보내기', () => {
     expect(strFromU8(zip['word/document.xml'])).toContain('Meridian 기업 분석')
     expect(strFromU8(zip['word/document.xml'])).toContain('(볼 수 없는 문서)')
     expect(strFromU8(zip['word/_rels/document.xml.rels'])).toContain(`/docs/${ID}`)
+  })
+})
+
+describe('DocLinkInput', () => {
+  const SELF = 'self-doc'
+  function editorFor(editable = true) {
+    return new Editor({
+      element: document.createElement('div'),
+      editable,
+      extensions: [...extensions, DocLinkInput.configure({ selfId: SELF })],
+      content: '<p>본문</p>',
+    })
+  }
+  const paste = (editor: Editor, text: string) =>
+    editor.view.someProp('handlePaste', (handle) =>
+      handle(
+        editor.view,
+        {
+          clipboardData: { getData: (type: string) => (type === 'text/plain' ? text : '') },
+        } as unknown as ClipboardEvent,
+        Slice.empty,
+      ),
+    ) ?? false
+  const drop = (editor: Editor, id: string) =>
+    editor.view.someProp('handleDrop', (handle) =>
+      handle(
+        editor.view,
+        {
+          dataTransfer: { getData: (type: string) => (type === DOC_DRAG_TYPE ? id : '') },
+          clientX: 0,
+          clientY: 0,
+        } as unknown as DragEvent,
+        Slice.empty,
+        false,
+      ),
+    ) ?? false
+  const chips = (editor: Editor) => JSON.stringify(editor.getJSON()).split('"docLink"').length - 1
+
+  it('남의 문서 주소는 칩이 되고, 자기 주소는 그냥 붙는다', () => {
+    const editor = editorFor()
+    expect(paste(editor, `${location.origin}/docs/${SELF}`)).toBe(false)
+    expect(chips(editor)).toBe(0)
+    expect(paste(editor, `${location.origin}/docs/${ID}`)).toBe(true)
+    expect(chips(editor)).toBe(1)
+    editor.destroy()
+  })
+
+  it('자기 자신 칩은 붙여 넣은 내용에서 빠지고 다른 칩은 남는다', () => {
+    const editor = editorFor()
+    const slice = Slice.fromJSON(editor.schema, {
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'docLink', attrs: { docId: SELF } },
+            { type: 'docLink', attrs: { docId: ID } },
+          ],
+        },
+      ],
+    })
+    const out = editor.view.someProp('transformPasted', (f) => f(slice, editor.view, false))!
+    expect(JSON.stringify(out.toJSON())).not.toContain(SELF)
+    expect(JSON.stringify(out.toJSON())).toContain(ID)
+    editor.destroy()
+  })
+
+  it('자기 자신을 놓으면 받기만 하고 넣지 않는다', () => {
+    const editor = editorFor()
+    expect(drop(editor, SELF)).toBe(true)
+    expect(chips(editor)).toBe(0)
+    editor.destroy()
+  })
+
+  it('읽기 전용에서는 놓기·붙이기를 받지 않는다', () => {
+    const editor = editorFor(false)
+    expect(drop(editor, ID)).toBe(false)
+    expect(paste(editor, `${location.origin}/docs/${ID}`)).toBe(false)
+    expect(chips(editor)).toBe(0)
+    editor.destroy()
   })
 })

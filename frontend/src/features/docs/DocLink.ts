@@ -1,4 +1,5 @@
 import { Extension, Node, type JSONContent } from '@tiptap/core'
+import { Fragment, Slice, type Node as PmNode } from '@tiptap/pm/model'
 import { Plugin } from '@tiptap/pm/state'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import { docIdOf, internalPath } from '@/lib/links'
@@ -54,7 +55,7 @@ export const docTitle = (doc: DocSummary) => doc.title || UNTITLED_DOC
 
 /**
  * 칩을 눌렀을 때 할 일.
- * - `browser`: 수식 키·가운데 클릭. 가로채지 않아 브라우저가 새 탭으로 연다.
+ * - `browser`: Ctrl/⌘·가운데 클릭. 가로채지 않아 브라우저가 새 탭으로 연다.
  * - `none`: 볼 수 없는 문서, 또는 본 화면에 열린 문서 자신(같은 문서 두 벌 방지, AppLayout 과 같은 규칙).
  * - `split`: 넓은 화면. 오른쪽 칸에 연다(이미 열린 오른쪽 칸 안의 칩이면 그 칸을 바꾼다).
  * - `navigate`: 오른쪽 칸이 뜨지 않는 좁은 화면. 그 문서로 옮긴다.
@@ -66,11 +67,11 @@ export function docLinkAction(input: {
   mainDocId: string | undefined
   /** 오른쪽 칸이 뜨는 폭인지(AppLayout 의 `xl`). */
   wide: boolean
-  event: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>
+  event: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey'>
 }): 'browser' | 'none' | 'split' | 'navigate' {
   const { event } = input
-  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
-    return 'browser'
+  // Shift·Alt 클릭은 가로챈다. 데스크톱 셸에서 Shift 클릭이 주소창 없는 새 창을 띄운다.
+  if (event.button !== 0 || event.ctrlKey || event.metaKey) return 'browser'
   if (!input.visible || input.docId === input.mainDocId) return 'none'
   return input.wide ? 'split' : 'navigate'
 }
@@ -92,7 +93,8 @@ export function resolveDocLinks(
     return {
       type: 'text',
       text: docTitle(doc),
-      marks: [...(node.marks ?? []), link],
+      // 링크 서식 안의 칩이면 그 링크는 버린다. 변환기는 첫 링크만 쓴다.
+      marks: [...(node.marks ?? []).filter((mark) => mark.type !== 'link'), link],
     }
   }
   if (!node.content) return node
@@ -163,9 +165,10 @@ export const DocLink = Node.create({
 /**
  * 문서 바로가기를 넣는 두 길. 편집기에만 붙는다(버전 미리보기에는 없다). `selfId` 는 지금 문서다.
  * - 사이드바 트리의 문서 줄을 본문에 끌어 놓으면 그 자리에 칩. 화면 오른쪽의 「오른쪽에 열기」 칸(AppLayout)은
- *   본문 위에 떠서 그쪽에 놓은 것은 여기까지 오지 않는다. 읽기 전용이면 ProseMirror 가 놓기를 받지 않는다.
+ *   본문 위에 떠서 그쪽에 놓은 것은 여기까지 오지 않는다. 그 칸이 오른쪽 문서를 통째로 덮으므로 오른쪽 칸의
+ *   편집기에는 끌어 넣을 수 없다(슬래시 메뉴·붙여넣기로는 된다). 읽기 전용이면 넣지 않는다.
  * - 문서 주소 하나만 붙여 넣으면 칩. 문장 속 주소는 그냥 링크로 붙는다.
- * 자기 자신은 넣지 않는다.
+ * 자기 자신은 넣지 않는다. 다른 문서에서 복사해 온 자기 자신 칩도 붙여넣을 때 걸러 낸다.
  */
 export const DocLinkInput = Extension.create<{ selfId: string }>({
   name: 'docLinkInput',
@@ -173,12 +176,20 @@ export const DocLinkInput = Extension.create<{ selfId: string }>({
   addProseMirrorPlugins() {
     const { editor } = this
     const { selfId } = this.options
+    const withoutSelf = (content: Fragment): Fragment => {
+      const kept: PmNode[] = []
+      content.forEach((node) => {
+        if (node.type.name === 'docLink' && node.attrs.docId === selfId) return
+        kept.push(node.isLeaf ? node : node.copy(withoutSelf(node.content)))
+      })
+      return Fragment.fromArray(kept)
+    }
     return [
       new Plugin({
         props: {
           handleDrop: (view, event) => {
             const id = safeDocId(event.dataTransfer?.getData(DOC_DRAG_TYPE))
-            if (!id) return false
+            if (!id || !view.editable) return false
             if (id !== selfId) {
               const at = view.posAtCoords({
                 left: event.clientX,
@@ -189,13 +200,16 @@ export const DocLinkInput = Extension.create<{ selfId: string }>({
             // 트리 줄은 링크라 브라우저가 주소 글자도 싣는다. 자기 자신을 놓아도 그 글자가 떨어지지 않게 받는다.
             return true
           },
-          handlePaste: (_view, event) => {
+          handlePaste: (view, event) => {
+            if (!view.editable) return false
             const text = event.clipboardData?.getData('text/plain') ?? ''
             const id = pastedDocId(text, [location.origin, serverOrigin()])
             if (!id || id === selfId) return false
             editor.chain().deleteSelection().setDocLink(id).run()
             return true
           },
+          transformPasted: (slice) =>
+            new Slice(withoutSelf(slice.content), slice.openStart, slice.openEnd),
         },
       }),
     ]

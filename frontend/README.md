@@ -448,6 +448,13 @@ node scripts/chat-latency.js --url ws://<서버>/api/ws --channel <채널UUID> \
 `seedHtml`은 Y.Doc이 비어 있을 때만 한 번 심는 초안이다. 실제 서버에서는 보관 중인
 Yjs 초기 상태가 그 자리를 대신하므로 이 필드는 사라진다.
 
+**스키마 번호.** 편집기는 릴레이에 붙을 때 `?schema=N` 을 싣는다(`useCollabSession.ts` 의 `COLLAB_SCHEMA`).
+y-tiptap 은 자기 스키마에 없는 노드를 만나면 그 요소를 Y.Doc 에서 지우고, 그 삭제는 모두에게 퍼진다. 새 노드(예: 문서
+바로가기 `docLink`)를 모르는 옛 번들(새로 고치지 않은 탭, 업데이트 안 한 데스크톱 앱)이 문서를 열기만 해도 그 노드가 전원
+화면에서 사라진다. 그래서 서버는 번호가 `COLLAB_SCHEMA_MIN`(백엔드 `realtime/yjs.py`)보다 낮은 연결을 4426 으로 닫고,
+화면은 새로 고침 안내를 한 번 띄운 뒤 다시 붙지 않는다. **본문 스키마에 노드·마크 종류를 더하면 두 숫자를 같이 올린다.**
+개발 릴레이는 경로만 보고 번호는 보지 않는다.
+
 > 되돌리기는 `StarterKit`의 `undoRedo`가 아니라 **Yjs UndoManager**가 담당한다
 > (`undoRedo: false`). 그래야 Ctrl+Z가 남의 편집까지 지우지 않고 내 변경만 되돌린다.
 

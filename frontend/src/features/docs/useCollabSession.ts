@@ -32,6 +32,18 @@ function relayUrl(): string {
 }
 
 /**
+ * 본문 스키마 번호. 릴레이에 붙을 때 `?schema=` 로 싣는다. y-tiptap 은 스키마에 없는 노드를 만나면 Y.Doc 에서
+ * 지우고 그 삭제가 모두에게 퍼진다. 그래서 서버가 번호가 낮은 옛 클라이언트(새로 고치지 않은 탭, 옛 데스크톱 앱)의
+ * 편집 연결을 4426 으로 거절한다. 본문 스키마에 노드·마크 종류를 더하면 이 숫자와 백엔드
+ * `backend/app/realtime/yjs.py` 의 `COLLAB_SCHEMA_MIN` 을 같이 올린다. 2 = `docLink`.
+ */
+export const COLLAB_SCHEMA = 2
+const RELAY_PARAMS = { params: { schema: String(COLLAB_SCHEMA) } }
+/** 서버가 낮은 스키마 번호를 거절할 때 닫는 코드. */
+const OLD_SCHEMA = 4426
+const OLD_SCHEMA_MESSAGE = '새 버전이 나왔습니다. 새로 고침해 주세요(앱은 업데이트).'
+
+/**
  * 4423 뒤 브라우저 사본을 못 지운 문서. 남은 사본에는 거절된 글이 있어, 열면 서버에 다시 보내 또 끊기고
  * 잠금을 푼 뒤에는 본문에 합쳐진다. 이 탭이 살아 있는 동안 그 문서는 사본 없이 연다(`localCache` 와 같은 원칙).
  */
@@ -59,7 +71,7 @@ export function useCollabSession(docId: string): CollabSession | null {
     // 복원할 수 없어 버전 기록·되돌리기가 성립하지 않는다. 대신 문서가 계속
     // 커지므로, 릴레이(scripts/collab.js · backend realtime/yjs.py)도 같은 설정이어야 한다.
     const doc = new Y.Doc({ gc: false })
-    const provider = new WebsocketProvider(relayUrl(), docId, doc)
+    const provider = new WebsocketProvider(relayUrl(), docId, doc, RELAY_PARAMS)
     const persistence =
       docCacheUsable() && !uncachedDocs.has(docId)
         ? new IndexeddbPersistence(docCacheName(docId), doc)
@@ -107,6 +119,11 @@ export function useCollabSession(docId: string): CollabSession | null {
           setSession(null)
           setReopened(true)
         })
+        return
+      }
+      // 옛 번들이다. 다시 붙어도 같다(y-websocket 도 44xx 는 다시 붙지 않는다). 사본은 남긴다(4403 과 다르다).
+      if (event.code === OLD_SCHEMA) {
+        toastApi.error(OLD_SCHEMA_MESSAGE)
         return
       }
       // 비밀번호를 먼저 바꾸라는 거절(백엔드 #601). 채팅 소켓과 같이 프로필을 다시 받아 변경 화면으로 보낸다.
@@ -181,7 +198,7 @@ const TITLE_FLUSH_MS = 300
 export function setCollabTitle(docId: string, title: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const doc = new Y.Doc({ gc: false })
-    const provider = new WebsocketProvider(relayUrl(), docId, doc)
+    const provider = new WebsocketProvider(relayUrl(), docId, doc, RELAY_PARAMS)
     // 이 연결은 접속자가 아니다. 그대로 두면 빈 상태가 나가서, 그 문서를 보고 있는 사람의
     // 접속자 줄에 「알 수 없음」 한 명이 잠깐 떴다 사라진다. 소켓이 열리기 전에 비운다.
     provider.awareness.setLocalState(null)
@@ -206,7 +223,9 @@ export function setCollabTitle(docId: string, title: string): Promise<void> {
         new Error(
           event.code === 4423
             ? '잠긴 문서입니다. 임원이 잠금을 풀어야 수정할 수 있습니다.'
-            : '이 문서의 이름을 바꿀 수 없습니다. 삭제되었거나, 볼 권한이 없거나, 로그인이 풀렸습니다.',
+            : event.code === OLD_SCHEMA
+              ? OLD_SCHEMA_MESSAGE
+              : '이 문서의 이름을 바꿀 수 없습니다. 삭제되었거나, 볼 권한이 없거나, 로그인이 풀렸습니다.',
         ),
       ),
     )
