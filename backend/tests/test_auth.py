@@ -382,17 +382,62 @@ async def test_lockout_needs_the_same_ip_as_the_failures(
 
 
 async def test_failures_from_one_ip_are_throttled_across_emails(
-    client: AsyncClient, users: Users, app_db
+    client: AsyncClient, users: Users, app_db, monkeypatch
 ) -> None:
-    for i in range(settings.login_max_failures_per_ip):
-        app_db.add(
-            AuditEvent(
-                kind="auth.login_fail", ip="127.0.0.1", detail={"email": f"x{i}@zenith.co.kr"}
-            )
+    cap = settings.login_max_failures_per_ip
+    assert cap == 30  # 기본은 켜져 있다. 사내 서버만 compose 에서 0 으로 끈다
+
+    def fail(i: int) -> AuditEvent:
+        return AuditEvent(
+            kind="auth.login_fail", ip="127.0.0.1", detail={"email": f"x{i}@zenith.co.kr"}
         )
+
+    app_db.add_all([fail(i) for i in range(cap - 1)])
+    await app_db.flush()
+    assert (await login(client, "sujin@zenith.co.kr")).status_code == 204  # 한도 바로 아래
+    await client.post("/api/auth/logout", headers=csrf(client))
+    app_db.add(fail(cap))
     await app_db.flush()
     r = await login(client, "sujin@zenith.co.kr")
-    assert (r.status_code, r.json()["code"]) == (429, "AUTH_THROTTLED")
+    assert (r.status_code, r.json()["code"]) == (429, "AUTH_THROTTLED")  # 한도에 닿으면
+    # 0 이하로 끄면(모든 접속이 주소 하나로 보이는 배포) 같은 기록에도 잠기지 않는다
+    for off in (0, -1):
+        monkeypatch.setattr(settings, "login_max_failures_per_ip", off)
+        assert (await login(client, "sujin@zenith.co.kr")).status_code == 204
+        await client.post("/api/auth/logout", headers=csrf(client))
+
+
+async def test_login_runs_a_few_at_a_time(client: AsyncClient, users: Users, monkeypatch) -> None:
+    """로그인은 몇 건씩만 돈다 — 한꺼번에 몰린 요청이 서로의 실패 기록을 못 보고 한도를 넘기지 못하게(리뷰)."""
+    import asyncio
+
+    from app.routers import auth as mod
+
+    running = peak = 0
+    real = mod._login
+
+    async def counted(*args, **kwargs):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        try:
+            return await real(*args, **kwargs)
+        finally:
+            running -= 1
+
+    monkeypatch.setattr(mod, "_login", counted)
+    monkeypatch.setattr(mod, "_login_slots", asyncio.Semaphore(1))
+    # 같은 테스트 세션을 나눠 쓰므로 실제 로그인은 한 번에 하나만 돌아야 서로 안 밟는다 — 세마포어가 그걸 지킨다
+    results = await asyncio.gather(
+        *[
+            client.post(
+                "/api/auth/login", json={"email": "sujin@zenith.co.kr", "password": "wrong-pass"}
+            )
+            for _ in range(5)
+        ]
+    )
+    assert [r.status_code for r in results] == [401] * 5 and peak == 1
 
 
 async def test_yjs_check_for_forward_auth(client: AsyncClient, users: Users) -> None:
