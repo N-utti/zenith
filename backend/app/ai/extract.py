@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
 import zipfile
 from pathlib import Path
 
@@ -176,7 +177,49 @@ def _zip(data: bytes) -> zipfile.ZipFile:
         raise Unsupported(
             "zip-too-large"
         )  # 선언 크기 기준 — CPython 은 읽을 때 선언 크기에서 출력을 끊는다
+    for info in infos:
+        _no_dtd(z, info)
     return z
+
+
+class _RootSeen(Exception):
+    """첫 요소까지 봤다 — DOCTYPE 은 그 앞에만 올 수 있다."""
+
+
+def _no_dtd(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> None:
+    """zip 항목이 XML 이고 엔티티를 정의할 수 있는 DOCTYPE(내부 서브셋)을 가졌으면 거절한다. 내부 엔티티는 707바이트 docx 를 11.7MB 로 부풀린다(보안 점검
+    2026-12-02 재현 — expat 은 배율 100 아래를 막지 않고, 항목 상한 10MB 면 1GB 가 된다). 워드·한글·엑셀은 DOCTYPE 을 쓰지 않는다.
+    이름이 아니라 내용으로 본다(openpyxl 은 rels 가 가리키는 아무 이름이나 XML 로 읽는다). 실제 파서와 같은 expat 으로 첫 요소
+    앞까지만 읽어, 인코딩(UTF-16)으로 숨긴 DOCTYPE 도 잡고 비용은 항목마다 수십 바이트다. 그림 같은 비 XML 은 expat 오류로
+    지나간다 — 이 프로세스의 XML 파서는 전부 expat 이라(lxml 을 들이면 다시 볼 것) 여기서 못 읽는 것은 뒤에서도 못 읽는다."""
+    parser = expat.ParserCreate()
+    # expat 2.6+ 는 끝나지 않은 토큰이 있으면 다시 읽기를 미룬다. 14만 자 주석 뒤의 DOCTYPE 이 마지막까지 처리되지 않아
+    # 통과했다(리뷰 재현). 미루기를 끄고, 아래에서 남은 버퍼도 끝까지 비운다
+    parser.SetReparseDeferralEnabled(False)
+
+    def reject(*_a: object) -> None:
+        raise Unsupported("xml-dtd")
+
+    def doctype(_name: str, _system: str | None, _public: str | None, subset: int) -> None:
+        # 엔티티는 내부 서브셋(`[ … ]`)에서만 정의된다. 바깥 DTD 만 가리키는 선언(문서에 든 SVG 그림의
+        # `<!DOCTYPE svg PUBLIC …>`)은 expat 이 읽어 오지 않아 해가 없다 — 멀쩡한 문서를 거절하지 않게 통과(Codex 리뷰).
+        # ponytail: 내부 서브셋을 쓰는 옛 일러스트레이터 SVG 가 든 문서는 거절된다. 필요해지면 실제로 읽히는 항목만 검사
+        if subset:
+            reject()
+
+    def seen(*_a: object) -> None:
+        raise _RootSeen
+
+    parser.StartDoctypeDeclHandler = doctype
+    parser.EntityDeclHandler = reject
+    parser.StartElementHandler = seen
+    try:
+        with z.open(info) as f:
+            while chunk := f.read(65536):
+                parser.Parse(chunk, False)
+        parser.Parse(b"", True)
+    except (_RootSeen, expat.ExpatError):
+        return
 
 
 def _docx(z: zipfile.ZipFile) -> str:

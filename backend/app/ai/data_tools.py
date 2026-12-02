@@ -92,7 +92,7 @@ READ_FILE_TOOL = {
 }
 TOOLS = [ATTENDANCE_TOOL, APPROVALS_TOOL, APPROVAL_DETAIL_TOOL, ARCHIVE_TOOL, READ_FILE_TOOL]
 NAMES = frozenset(t["name"] for t in TOOLS)
-# 채팅 /ai 에 주는 것 — 답이 채널 전원에게 보이므로 채널 멤버가 원래 받을 수 있는 자료만
+# 채팅 /ai 에 주는 것 — 답이 채널 전원에게 보이므로 채널 멤버가 원래 받을 수 있는 자료만(`run` 의 `channel_id` 가 그 방으로 묶는다)
 CHANNEL_SAFE = frozenset({"archive", "read_file"})
 
 LIST_MAX = 20
@@ -119,10 +119,19 @@ def _body(text: str) -> str:
 
 
 async def run(
-    user: User, name: str, inp: dict, *, budget: int, via: str, acl_user: User | None = None
+    user: User,
+    name: str,
+    inp: dict,
+    *,
+    budget: int,
+    via: str,
+    acl_user: User | None = None,
+    channel_id: uuid.UUID | None = None,
 ) -> dict[str, object]:
     """도구 하나를 질문자 권한으로 실행한다. 예외는 오류 문구로 — 도구 하나 때문에 답변이 죽지 않게.
-    `budget` 은 이 답변에 남은 글자 예산(read_document 와 공유) — 결과를 그 안으로 자른다. `via` 는 감사용 경로."""
+    `budget` 은 이 답변에 남은 글자 예산(read_document 와 공유) — 결과를 그 안으로 자른다. `via` 는 감사용 경로.
+    `channel_id` 는 채팅 /ai 가 답을 올릴 방 — 주면 자료실·파일 읽기가 **그 방의 첨부**와 `acl_user`(봇) 기준 문서 파일로
+    좁혀진다. 질문자 기준으로 두면 질문자의 DM·비공개 방 첨부 본문이 방 전원이 보는 답에 실린다(보안 점검 2026-12-02)."""
     fn = {
         "attendance": _attendance,
         "approvals": _approvals,
@@ -136,7 +145,13 @@ async def run(
         async with session_scope() as db:
             args = inp if isinstance(inp, dict) else {}
             if name == "read_file":  # 문서 파일의 폴더 판정 주체(채팅 /ai 는 봇 — README 57)
-                result = await _read_file(db, user, args, via, acl_user=acl_user or user)
+                result = await _read_file(
+                    db, user, args, via, acl_user=acl_user or user, only_channel=channel_id
+                )
+            elif name == "archive":
+                result = await _archive(
+                    db, user, args, via, acl_user=acl_user or user, only_channel=channel_id
+                )
             else:
                 result = await fn(db, user, args, via)
     except ApiError as e:
@@ -315,13 +330,28 @@ async def _approval_detail(db, user: User, inp: dict, via: str) -> dict[str, obj
 # ── 자료실 ─────────────────────────────────────────────────────────────────────
 
 
-async def _archive(db, user: User, inp: dict, via: str) -> dict[str, object]:
+async def _archive(
+    db,
+    user: User,
+    inp: dict,
+    via: str,
+    *,
+    acl_user: User | None = None,
+    only_channel: uuid.UUID | None = None,
+) -> dict[str, object]:
     from app.routers import archive as ar
 
-    page = await ar.list_archive(limit=200, user=user, db=db)
+    if only_channel is None:
+        found = (await ar.list_archive(limit=200, user=user, db=db)).items
+    else:
+        # 채팅 /ai — 이 방의 첨부만. 문서 파일은 봇이 보는 것만(질문자만 보는 등급·개인 폴더의 파일명·제목이 방에 안 나가게)
+        docs = (await ar.list_archive(limit=200, user=acl_user or user, db=db)).items
+        found = await ar.chat_files(db, user, 200, only_channel)
+        found += [f for f in docs if f.source == "doc"]
+        found.sort(key=lambda f: f.created_at, reverse=True)
     q = inp.get("query")
     q = q.strip().lower() if isinstance(q, str) else ""
-    items = [f for f in page.items if not q or q in f.name.lower() or q in f.source_title.lower()][
+    items = [f for f in found if not q or q in f.name.lower() or q in f.source_title.lower()][
         :ARCHIVE_MAX
     ]
     if not items:
@@ -337,7 +367,13 @@ async def _archive(db, user: User, inp: dict, via: str) -> dict[str, object]:
 
 
 async def _read_file(
-    db, user: User, inp: dict, via: str, *, acl_user: User | None = None
+    db,
+    user: User,
+    inp: dict,
+    via: str,
+    *,
+    acl_user: User | None = None,
+    only_channel: uuid.UUID | None = None,
 ) -> dict[str, object]:
     from app.routers import ai as ai_router
     from app.routers.channels import attachment_key, attachment_url
@@ -349,6 +385,9 @@ async def _read_file(
         if m := _CHANNEL_URL.fullmatch(url):
             channel_id, file_id = uuid.UUID(m.group(1)), uuid.UUID(m.group(2))
             name = unquote(m.group(3))
+            # 채팅 /ai 는 답을 올릴 그 방의 첨부만 — 질문자가 멤버인 다른 방(DM·비공개)의 파일을 이 방에 풀지 않는다
+            if only_channel is not None and channel_id != only_channel:
+                return await _denied(db, user, "read_file", "other_channel", via, channel_id)
             # 채널 첨부 내려받기와 같은 판정 — 멤버이고, 이 채널의 살아 있는 메시지에 실린 파일만
             if await db.get(ChannelMember, (channel_id, user.id)) is None:
                 return await _denied(db, user, "read_file", "member", via, channel_id)

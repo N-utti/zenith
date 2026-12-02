@@ -601,3 +601,75 @@ async def test_image_attachment_goes_as_picture_and_question_keeps_names(
     assert await ai.purge_attachments(app_db) == 3
     assert await storage.get(f"ai/{users.member.id}/{pic['id']}/{ai.IMAGE_KEY}") is None
     ai._ai_calls.clear()
+
+
+def test_zip_members_with_doctype_are_rejected() -> None:
+    """내부 엔티티(DOCTYPE)가 든 XML 항목은 풀기 전에 거절한다 — 707바이트 docx 가 11.7MB 로 펼쳐졌다(보안 점검 2026-12-02).
+    UTF-16 으로 적어 바이트 검사를 피한 것, 이름이 .xml 이 아닌 항목(openpyxl 은 rels 가 가리키는 아무 이름이나 읽는다)도 잡는다."""
+    from app import convert
+
+    bomb = (
+        '<?xml version="1.0"?><!DOCTYPE d [<!ENTITY a "' + "A" * 90 + '">]>'
+        f'<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>'
+        + "&a;" * 2000
+        + "</w:t></w:r></w:p></w:body></w:document>"
+    )
+
+    def zipped(members: dict[str, bytes]) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, data in members.items():
+                z.writestr(name, data)
+        return buf.getvalue()
+
+    utf16 = bomb.replace('version="1.0"', 'version="1.0" encoding="UTF-16"').encode("utf-16")
+    assert b"<!DOCTYPE" not in utf16  # 바이트 검사로는 안 보인다
+    # 긴 주석 뒤에 숨긴 것 — expat 이 끝나지 않은 토큰의 재파싱을 미뤄 스캐너만 통과하던 입력(리뷰 재현)
+    padded = bomb.replace("?>", "?><!--" + "x" * 150_000 + "-->", 1)
+    padded16 = padded.replace('version="1.0"', 'version="1.0" encoding="UTF-16"').encode("utf-16")
+    for name, data in (
+        ("a.docx", zipped({"word/document.xml": padded.encode()})),
+        ("a.docx", zipped({"word/document.xml": padded16})),
+        ("a.docx", zipped({"word/document.xml": bomb.encode()})),
+        ("a.docx", zipped({"word/document.xml": utf16})),
+        ("a.hwpx", zipped({"Contents/section0.xml": bomb.encode()})),
+        # 본문은 멀쩡하고 다른 이름의 항목에 숨긴 것
+        ("a.docx", zipped({"word/document.xml": docx_xml("본문"), "word/x.bin": bomb.encode()})),
+    ):
+        with pytest.raises(extract.Unsupported):
+            extract.extract(name, data)
+        with pytest.raises(convert.Unsupported):
+            convert.to_html(name, data)
+    # 엑셀: workbook.xml 에 심은 것 — openpyxl 이 읽기 전에 막힌다
+    book = io.BytesIO(xlsx_bytes())
+    out = io.BytesIO()
+    with zipfile.ZipFile(book) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            raw = src.read(item)
+            if item.filename == "xl/workbook.xml":
+                head, sep, rest = (
+                    raw.partition(b"?>") if raw.startswith(b"<?xml") else (b"", b"", raw)
+                )
+                raw = head + sep + b'<!DOCTYPE s [<!ENTITY a "AAAA">]>' + rest
+            dst.writestr(item, raw)
+    with pytest.raises(extract.Unsupported):
+        extract.extract("a.xlsx", out.getvalue())
+    # 멀쩡한 파일(그림 같은 비 XML 항목이 섞인 것 포함)은 그대로 읽는다
+    ok = zipped(
+        {"word/document.xml": docx_xml("본문"), "word/media/a.png": b"\x89PNG\r\n\x1a\n\x00binary"}
+    )
+    assert extract.extract("a.docx", ok) == "본문"
+    # 바깥 DTD 만 가리키는 선언은 통과한다 — 그림 도구가 낸 SVG 가 든 멀쩡한 문서(Codex 리뷰)
+    svg = (
+        b'<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" '
+        b'"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg"/>'
+    )
+    with_svg = zipped({"word/document.xml": docx_xml("본문"), "word/media/image1.svg": svg})
+    assert extract.extract("a.docx", with_svg) == "본문"
+    assert "## 매출" in extract.extract("a.xlsx", xlsx_bytes())
+
+
+def docx_xml(text: str) -> bytes:
+    return (
+        f'<?xml version="1.0"?><w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>'
+    ).encode()

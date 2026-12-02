@@ -123,7 +123,8 @@ _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 def _parse_xml(z: zipfile.ZipFile, path: str):
     """zip 안 XML 하나. 없으면 None. 크기는 MAX_XML_BYTES(본문뿐 아니라 styles·numbering·rels·header 도 — 9MB 빈 스타일
-    반복이 9초·115MB 였다, 리뷰), DOCTYPE·내부 엔티티는 거부(474바이트가 6.9MB 로 부풀었다, Codex) — 워드·한글은 안 쓴다."""
+    반복이 9초·115MB 였다, 리뷰), DOCTYPE·내부 엔티티는 거부(474바이트가 6.9MB 로 부풀었다, Codex) — 워드·한글은 안 쓴다.
+    아래 바이트 검사는 UTF-16 문서를 못 본다(보안 점검 2026-12-02). 실제 차단은 `extract._zip` 의 `_no_dtd` 가 한다."""
     if path not in z.namelist():
         return None
     if z.getinfo(path).file_size > MAX_XML_BYTES:
