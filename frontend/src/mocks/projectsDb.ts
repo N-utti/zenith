@@ -119,7 +119,9 @@ const canChangeAccess = (row: ProjectRow, user: User) =>
  * 팀은 계정의 지금 소속을 본다(팀을 옮기면 바로 따라 바뀐다).
  */
 function canSeeProject(row: ProjectRow, user: User): boolean {
-  const teamId = findAccount(user.id)?.team_id ?? user.team?.id ?? null
+  // 계정이 있으면 그 소속 그대로(팀 없음 null 포함). 세션의 팀으로 내려가지 않는다.
+  const account = findAccount(user.id)
+  const teamId = account ? account.team_id : (user.team?.id ?? null)
   return (
     ROLE_RANK[user.role] >= ROLE_RANK[row.min_role] ||
     row.created_by === user.id ||

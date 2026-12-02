@@ -11,7 +11,7 @@ import { Textarea } from '@/components/ui/Textarea'
 import { useToast } from '@/components/ui/ToastContext'
 import { useCurrentUser } from '@/features/auth/AuthContext'
 import { FormModal } from '@/features/crm/CrmForms'
-import { PersonChips } from '@/features/people/PersonChip'
+import { PersonChip, PersonChips } from '@/features/people/PersonChip'
 import { useColleagues } from '@/features/people/colleagues'
 import { ApiError } from '@/lib/api'
 import {
@@ -56,7 +56,16 @@ const ROLE_CHOICES: { value: Project['min_role']; label: string }[] = [
  * 프로젝트를 만들거나(`project` 없음) 이름·설명·열람 범위를 고친다. 만들면 그 보드로 간다.
  * 열람 범위(백엔드 README 85)는 만들 때는 누구나, 고칠 때는 `can_delete`(만든 사람·임원)만 바꾼다.
  */
-export function ProjectFormModal({ project, onClose }: { project?: Project; onClose: () => void }) {
+export function ProjectFormModal({
+  project: current,
+  onClose,
+}: {
+  project?: Project
+  onClose: () => void
+}) {
+  // 연 때의 값과 비교한다. 창이 열린 사이 다시 읽혀 바뀌어도(남이 범위를 고침) 손대지 않은 칸을
+  // 옛 값으로 되돌려 보내지 않는다(`FolderAccessModal` 과 같다).
+  const [project] = useState(current)
   const navigate = useNavigate()
   const toast = useToast()
   const create = useCreateProject()
@@ -73,18 +82,24 @@ export function ProjectFormModal({ project, onClose }: { project?: Project; onCl
   const canEditAccess = !project || project.can_delete
 
   // 팀 목록 API 는 없다. 명단(`/people`)의 소속에서 모으고 내 팀을 더한다(명단은 나를 빼고 준다).
+  // ponytail: 활성 팀원이 없는 팀은 목록에 안 떠서 새로 지정할 수 없다. 팀 목록 API 가 생기면 그걸 쓴다.
   const teams = [
     ...new Map(
       [me.team, ...people.map((p) => p.team)].flatMap((t) => (t ? [[t.id, t] as const] : [])),
     ).values(),
   ].sort((a, b) => a.name.localeCompare(b.name, 'ko'))
-  // 명단에 없는 사람(나, 비활성 계정)·팀도 지정에서 지우지 않고 그대로 둔다.
+  // 명단에 없는 지정(나, 비활성 계정, 팀원이 없는 팀)도 보여서 풀 수 있게 한다. 연 때의 지정에서
+  // 모아 두어, 풀었다가 다시 걸 수도 있다.
   const unlistedUsers = loadingPeople
-    ? 0
-    : pickedUsers.filter((id) => !people.some((p) => p.id === id)).length
+    ? []
+    : [...new Set([...(project?.allowed_users ?? []), ...pickedUsers])].filter(
+        (id) => !people.some((p) => p.id === id),
+      )
   const unlistedTeams = loadingPeople
-    ? 0
-    : pickedTeams.filter((id) => !teams.some((t) => t.id === id)).length
+    ? []
+    : [...new Set([...(project?.allowed_teams ?? []), ...pickedTeams])].filter(
+        (id) => !teams.some((t) => t.id === id),
+      )
   const toggle = (id: string) => (prev: string[]) =>
     prev.includes(id) ? prev.filter((each) => each !== id) : [...prev, id]
 
@@ -99,10 +114,7 @@ export function ProjectFormModal({ project, onClose }: { project?: Project; onCl
     }
     const onError = (err: unknown) => setError(errorText(err, '저장하지 못했습니다.'))
     if (project) {
-      const patch = projectPatch(
-        project,
-        canEditAccess ? fields : { name: fields.name, description: fields.description },
-      )
+      const patch = projectPatch(project, fields)
       if (Object.keys(patch).length === 0) return onClose()
       update.mutate(
         { id: project.id, ...patch },
@@ -198,11 +210,14 @@ export function ProjectFormModal({ project, onClose }: { project?: Project; onCl
                     label={team.name}
                   />
                 ))}
-                {unlistedTeams > 0 && (
-                  <p className="text-subtle text-xs">
-                    목록에 없는 팀 {unlistedTeams}개는 그대로 둡니다.
-                  </p>
-                )}
+                {unlistedTeams.map((id) => (
+                  <Checkbox
+                    key={id}
+                    checked={pickedTeams.includes(id)}
+                    onChange={() => setPickedTeams(toggle(id))}
+                    label="명단에 없는 팀"
+                  />
+                ))}
               </fieldset>
               <div role="group" aria-labelledby={`${radioName}-people`}>
                 <p id={`${radioName}-people`} className="text-fg mb-2 text-sm font-medium">
@@ -213,10 +228,17 @@ export function ProjectFormModal({ project, onClose }: { project?: Project; onCl
                   picked={pickedUsers}
                   onToggle={(id) => setPickedUsers(toggle(id))}
                 />
-                {unlistedUsers > 0 && (
-                  <p className="text-subtle mt-2 text-xs">
-                    목록에 없는 {unlistedUsers}명(나, 비활성 계정)은 그대로 둡니다.
-                  </p>
+                {unlistedUsers.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {unlistedUsers.map((id) => (
+                      <PersonChip
+                        key={id}
+                        person={{ id, name: id === me.id ? me.name : '명단에 없는 사람' }}
+                        picked={pickedUsers.includes(id)}
+                        onToggle={() => setPickedUsers(toggle(id))}
+                      />
+                    ))}
+                  </div>
                 )}
               </div>
             </>

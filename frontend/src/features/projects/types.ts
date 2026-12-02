@@ -91,27 +91,19 @@ export function projectInput(fields: ProjectInput): ProjectInput {
 }
 
 /**
- * 고치기에서 서버에 보낼 칸만. 열람 범위 칸은 넘겨야(`can_delete` 인 사람) 비교한다. 바꿀 수 없는
- * 사람이 범위 칸을 실으면 값이 같아도 403 이라 이름만 고치는 저장이 통째로 거절된다.
+ * 고치기에서 서버에 보낼 칸만. `project` 는 창을 연 때의 값이다. 열람 범위 칸은 `can_delete`(만든
+ * 사람·임원)일 때만 비교한다. 바꿀 수 없는 사람이 범위 칸을 실으면 값이 같아도 403 이라 이름만
+ * 고치는 저장이 통째로 거절된다.
  */
-export function projectPatch(
-  project: Project,
-  fields: Pick<ProjectInput, 'name' | 'description'> & Partial<Access>,
-): Partial<ProjectInput> {
+export function projectPatch(project: Project, fields: ProjectInput): Partial<ProjectInput> {
   const patch: Partial<ProjectInput> = {}
-  const name = fields.name.trim()
-  const description = fields.description.trim()
-  if (name !== project.name) patch.name = name
-  if (description !== project.description) patch.description = description
-  if (fields.min_role === undefined) return patch
-  const next = projectInput({
-    name,
-    description,
-    min_role: fields.min_role,
-    allowed_users: fields.allowed_users ?? project.allowed_users,
-    allowed_teams: fields.allowed_teams ?? project.allowed_teams,
-  })
+  const next = projectInput(fields)
+  if (next.name !== project.name) patch.name = next.name
+  if (next.description !== project.description) patch.description = next.description
+  if (!project.can_delete) return patch
   if (next.min_role !== project.min_role) patch.min_role = next.min_role
+  // 전원 그대로면 지정은 뜻이 없다. 저장된 값에 지정이 남아 있어도(API 로 만든 것) 건드리지 않는다.
+  if (next.min_role === 'member' && project.min_role === 'member') return patch
   if (next.allowed_users.join() !== sorted(project.allowed_users).join()) {
     patch.allowed_users = next.allowed_users
   }

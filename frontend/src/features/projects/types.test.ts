@@ -69,12 +69,55 @@ describe('projectPatch', () => {
     ).toEqual({ name: '새 이름' })
   })
 
-  it('범위 칸을 안 넘기면(바꿀 수 없는 사람) 비교하지 않는다', () => {
-    // 저장된 값이 전원 + 지정이 남은 모양이어도 범위 칸을 싣지 않는다.
-    const odd = project({ allowed_users: ['a'] })
-    expect(projectPatch(odd, { name: '이름', description: '바꾼 설명' })).toEqual({
-      description: '바꾼 설명',
-    })
+  it('can_delete 가 아니면 범위를 바꿔 보내도 범위 칸을 싣지 않는다', () => {
+    const notMine = { ...restricted, can_delete: false }
+    expect(
+      projectPatch(notMine, {
+        name: '새 이름',
+        description: '설명',
+        min_role: 'member',
+        allowed_users: [],
+        allowed_teams: [],
+      }),
+    ).toEqual({ name: '새 이름' })
+  })
+
+  it('전원 그대로면 저장된 지정이 남아 있어도 이름만 싣는다', () => {
+    // API 로 직접 만들면 전원 + 지정이 남은 모양이 된다.
+    const odd = project({ allowed_users: ['a'], allowed_teams: ['t'] })
+    expect(
+      projectPatch(odd, {
+        name: '새 이름',
+        description: '설명',
+        min_role: 'member',
+        allowed_users: ['a'],
+        allowed_teams: ['t'],
+      }),
+    ).toEqual({ name: '새 이름' })
+  })
+
+  it('전원에서 제한으로 바꾸면 등급과 지정이 같이 실린다', () => {
+    expect(
+      projectPatch(project(), {
+        name: '이름',
+        description: '설명',
+        min_role: 'lead',
+        allowed_users: ['b', 'a'],
+        allowed_teams: ['t'],
+      }),
+    ).toEqual({ min_role: 'lead', allowed_users: ['a', 'b'], allowed_teams: ['t'] })
+  })
+
+  it('중복이 든 입력도 같은 값으로 본다', () => {
+    expect(
+      projectPatch(restricted, {
+        name: '이름',
+        description: '설명',
+        min_role: 'exec',
+        allowed_users: ['a', 'b', 'a'],
+        allowed_teams: ['t', 't'],
+      }),
+    ).toEqual({})
   })
 
   it('전원으로 바꾸면 지정이 비워진다', () => {
