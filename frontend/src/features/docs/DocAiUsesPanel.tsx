@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Check, ChevronDown, Copy } from 'lucide-react'
 import { Avatar } from '@/components/ui/Avatar'
 import { Spinner } from '@/components/ui/Spinner'
@@ -59,6 +59,7 @@ export function DocAiUsesPanel({ docId }: { docId: string }) {
 function UseRow({ use, open, onToggle }: { use: DocUse; open: boolean; onToggle: () => void }) {
   // 결과가 있는 것(서버가 내 기록에만 준다)만 펼친다.
   const result = use.result ?? null
+  const bodyId = useId()
   const head = (
     <>
       <Avatar name={use.user.name} hue={hueOf(use.user.id)} />
@@ -82,6 +83,7 @@ function UseRow({ use, open, onToggle }: { use: DocUse; open: boolean; onToggle:
         <button
           type="button"
           aria-expanded={open}
+          aria-controls={bodyId}
           onClick={onToggle}
           className="hover:bg-surface-hover flex w-full cursor-pointer items-start gap-3 rounded-lg px-2 py-1.5 text-left transition-colors"
         >
@@ -97,11 +99,11 @@ function UseRow({ use, open, onToggle }: { use: DocUse; open: boolean; onToggle:
       )}
       {open && result !== null && (
         // 좁은 패널(320px)이라 아바타 아래로 들이지 않고 줄 폭을 다 쓴다.
-        <div className="border-line mx-2 mt-1 mb-2 rounded-lg border p-3">
+        <div id={bodyId} className="border-line mx-2 mt-1 mb-2 rounded-lg border p-3">
           {use.question && (
             <p className="text-muted mb-2 text-sm whitespace-pre-wrap">{use.question}</p>
           )}
-          {/* 각주 카드는 저장되지 않아 `cite` 를 주지 않는다. `[[1]]` 은 누를 수 없는 번호로 그려진다. */}
+          {/* 서버는 각주 카드를 저장하지 않고 각주 표식(`[[n]]`)도 벗겨 남긴다. 그래서 `cite` 를 주지 않는다. */}
           <AiMarkdown text={result} className="text-[15px] leading-[1.75]" />
           <CopyButton text={result} />
         </div>

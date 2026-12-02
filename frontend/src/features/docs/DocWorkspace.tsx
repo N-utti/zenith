@@ -172,7 +172,8 @@ function DocSidebar({
 }) {
   const TABS: { key: SidebarTab; label: string }[] = [
     { key: 'comments', label: '댓글' },
-    { key: 'versions', label: '버전 기록' },
+    // 탭 다섯이 320px 패널에 들어가게 짧게 쓴다. 패널 안 문구는 「버전 기록」 그대로.
+    { key: 'versions', label: '버전' },
     { key: 'ask', label: 'AI 질문' },
     { key: 'check', label: '팩트체크' },
     { key: 'uses', label: 'AI 기록' },
@@ -446,9 +447,11 @@ function DocSidebar({
               <span className="bg-line-strong h-1 w-9 rounded-full" />
             </button>
             <div className="border-line flex border-b">
-              {/* 탭 다섯이 좁은 패널(320px)에 다 안 들어가면 줄바꿈 없이 가로로 밀린다. 손가락 기기는 다 펼친
-                  동안만 밀 수 있다(그 전에는 패널 끌기가 손짓을 가져간다, touch-none). */}
-              <div role="tablist" className="flex min-w-0 overflow-x-auto">
+              {/* 탭이 패널 폭에 다 안 들어가면 줄바꿈 없이 가로로 밀린다(안전망). 손가락 기기는 다 펼친
+                  동안만 밀 수 있다(그 전에는 패널 끌기가 손짓을 가져간다, touch-none).
+                  밑선은 바깥 줄에, 스크롤은 여기에. 탭이 밑선을 덮으려고 내려가는 1px(-mb-px)을 버튼이 아니라
+                  이 상자에 둔다. 버튼에 두면 세로로 1px 넘쳐 스크롤 상자가 된다(`Tabs.tsx` 와 같은 함정). */}
+              <div role="tablist" className="-mb-px flex min-w-0 overflow-x-auto">
                 {TABS.map(({ key, label }) => (
                   <button
                     key={key}
@@ -471,7 +474,7 @@ function DocSidebar({
                     // 좁은 폭에서 접혀 있으면 고른 탭이라도 밑줄을 뺀다. 밑줄이 있으면 이미 펼친 것처럼 보여
                     // 눌러야 열린다는 걸 모른다. 데스크톱(lg)은 늘 펼쳐져 있어 밑줄을 둔다.
                     className={cn(
-                      '-mb-px cursor-pointer border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors',
+                      'shrink-0 cursor-pointer border-b-2 px-2.5 py-3 text-sm font-medium whitespace-nowrap transition-colors',
                       tab !== key
                         ? 'text-muted hover:text-fg border-transparent'
                         : open
@@ -493,7 +496,7 @@ function DocSidebar({
                 type="button"
                 aria-expanded={open}
                 aria-controls="doc-side-panel"
-                aria-label="댓글·버전 기록·AI 질문·팩트체크·AI 기록 패널"
+                aria-label="댓글·버전·AI 질문·팩트체크·AI 기록 패널"
                 onClick={() => {
                   if (open) onCollapse()
                   onOpenChange(!open)
@@ -689,7 +692,7 @@ function PanelHeightHandle({ panel }: { panel: ReturnType<typeof usePanelHeight>
       role="separator"
       // 위아래로 나뉘면 경계선은 가로로 눕는다.
       aria-orientation="horizontal"
-      aria-label="댓글·버전 기록·AI 질문·팩트체크 패널 높이"
+      aria-label="댓글·버전·AI 질문·팩트체크·AI 기록 패널 높이"
       aria-valuenow={pct}
       aria-valuemin={0}
       aria-valuemax={100}
@@ -1258,7 +1261,7 @@ function DocSurface({
           {!onCloseSplit && (
             <button
               type="button"
-              aria-label="댓글·버전 기록·AI 질문·팩트체크 패널"
+              aria-label="댓글·버전·AI 질문·팩트체크·AI 기록 패널"
               aria-expanded={!panelHidden}
               aria-controls="doc-side-panel"
               title={panelHidden ? '패널 열기' : '패널 닫기'}

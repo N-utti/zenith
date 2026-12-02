@@ -272,7 +272,8 @@ function recordDocUse(
     user: { id: user.id, name: user.name },
     createdAt: new Date().toISOString(),
     question,
-    result,
+    // 서버는 각주 카드를 저장하지 않아 짝 잃은 각주 표식 `[[n]]` 을 벗겨 남긴다.
+    result: result.replace(/\[\[\d+\]\]/g, ''),
   })
 }
 
@@ -2348,7 +2349,7 @@ export const handlers = [
       const lines = out.claims.map(
         (c) => `[${verdict[c.verdict]}] ${c.claim}${c.note ? ` (${c.note})` : ''}`,
       )
-      recordDocUse(doc.id, user, 'check', lines.join('\n'))
+      recordDocUse(doc.id, user, 'check', lines.join('\n') || '검사할 주장을 찾지 못했습니다.')
     }
     return HttpResponse.json(out)
   }),
@@ -2925,7 +2926,10 @@ export const handlers = [
     const user = authenticate()
     if (!user) return unauthorized()
     const docId = String(params.docId)
-    if (!aliveDoc(docId)) return notFound()
+    const doc = aliveDoc(docId)
+    if (!doc) return notFound()
+    // 열람 판정은 문서 상세와 같다.
+    if (!canViewFolder(user, doc.folder_id)) return forbidden('이 문서를 볼 권한이 없습니다.')
     const items = AI_DOC_USES.filter((each) => each.docId === docId)
       .slice(0, 50)
       .map((each) => {
