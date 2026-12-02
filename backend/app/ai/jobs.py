@@ -27,6 +27,7 @@ class Job:
     message: str  # 질문 — 돌아온 화면이 답 위에 그릴 것
     model: str  # 세션의 모델명 — 목록이 DB 없이 그린다
     started_at: datetime
+    attachments: list[dict] = field(default_factory=list)  # 질문에 실은 첨부 [{id, name}]
     events: list[Event] = field(default_factory=list)  # 늦게 붙은 구독자에게 처음부터 되돌려 준다
     done: bool = False
     task: asyncio.Task | None = None

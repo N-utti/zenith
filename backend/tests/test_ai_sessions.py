@@ -21,7 +21,7 @@ from sqlalchemy import select
 from app.ai import jobs
 from app.ai.provider import get_provider
 from app.config import settings
-from app.models import AiMessage
+from app.models import AiAttachment, AiMessage
 from tests.conftest import Users, csrf, login
 from tests.test_ai import FakeProvider, share_scope
 
@@ -143,11 +143,21 @@ async def test_returning_client_sees_pending_and_reattaches(
 ) -> None:
     await login(live, "sujin@zenith.co.kr")
     sid = str(uuid.uuid4())
+    att = AiAttachment(
+        id=uuid.uuid4(),
+        user_id=users.member.id,
+        name="메모.txt",
+        size=6,
+        content_type="text/plain",
+        text="점심",
+    )
+    app_db.add(att)
+    await app_db.commit()
     await _first_frame(
         live,
         "POST",
         "/api/ai/chat",
-        json={"session_id": sid, "message": "질문"},
+        json={"session_id": sid, "message": "질문", "attachments": [str(att.id)]},
         headers=csrf(live),
     )
     # 돌아온 화면: 목록·상세에 진행 중으로 보인다 — 메시지는 아직 없다(답과 함께 저장된다)
@@ -155,6 +165,8 @@ async def test_returning_client_sees_pending_and_reattaches(
     assert [(s["id"], s["title"], s["pending"]) for s in r.json()] == [(sid, "질문", True)]
     r = await live.get(f"/api/ai/sessions/{sid}")
     assert r.json()["messages"] == [] and r.json()["pending"]["message"] == "질문"
+    # 질문에 실은 첨부도 같이 — 기다리다 새로고침한 화면이 말풍선에 그린다(README 80)
+    assert r.json()["pending"]["attachments"] == [{"id": str(att.id), "name": "메모.txt"}]
     # 이어 받기: 지금까지의 토큰부터 done 까지
     async with live.stream("GET", f"/api/ai/sessions/{sid}/stream") as r:
         assert r.status_code == 200
