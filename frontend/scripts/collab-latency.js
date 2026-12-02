@@ -38,6 +38,8 @@ function connect(label) {
   const provider = new WebsocketProvider(url, room, doc, {
     WebSocketPolyfill: Socket,
     disableBc: true,
+    // 본문 스키마 번호(src/features/docs/localCache.ts 의 COLLAB_SCHEMA). 안 실으면 실서버가 4426 으로 닫는다.
+    params: { schema: '2' },
   })
   provider.on('connection-error', () => console.error(`[${label}] 연결 실패: ${url}/${room}`))
   provider.on('closed', (event) => console.error(`[${label}] 닫힘 code=${event.code}`))

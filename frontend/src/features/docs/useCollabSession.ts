@@ -8,7 +8,13 @@ import { reloadMe } from '@/features/auth/queries'
 import { queryClient } from '@/lib/queryClient'
 import { wsUrl } from '@/lib/serverOrigin'
 import { docKeys } from './api'
-import { docCacheName, docCacheUsable } from './localCache'
+import {
+  COLLAB_SCHEMA,
+  docCacheName,
+  docCacheUsable,
+  hasDocCache,
+  legacyDocCacheName,
+} from './localCache'
 
 export interface CollabSession {
   doc: Y.Doc
@@ -32,13 +38,11 @@ function relayUrl(): string {
 }
 
 /**
- * 본문 스키마 번호. 릴레이에 붙을 때 `?schema=` 로 싣는다. y-tiptap 은 스키마에 없는 노드를 만나면 Y.Doc 에서
- * 지우고 그 삭제가 모두에게 퍼진다. 그래서 서버가 번호가 낮은 옛 클라이언트(새로 고치지 않은 탭, 옛 데스크톱 앱)의
- * 편집 연결을 4426 으로 거절한다. 본문 스키마에 노드·마크 종류를 더하면 이 숫자와 백엔드
- * `backend/app/realtime/yjs.py` 의 `COLLAB_SCHEMA_MIN` 을 같이 올린다. 2 = `docLink`.
+ * 릴레이에 붙는 연결의 공통 옵션. 스키마 번호(`COLLAB_SCHEMA`, localCache.ts)를 싣고 BroadcastChannel 은 끈다.
+ * 같은 브라우저의 새로 고치지 않은 옛 탭은 서버가 4426 으로 닫아도 BroadcastChannel 로 이어져, 새 탭이 받은
+ * 칩을 지우고 그 삭제를 새 탭을 거쳐 서버로 보낸다. 탭끼리도 릴레이를 거쳐 맞춘다.
  */
-export const COLLAB_SCHEMA = 2
-const RELAY_PARAMS = { params: { schema: String(COLLAB_SCHEMA) } }
+const RELAY_PARAMS = { params: { schema: String(COLLAB_SCHEMA) }, disableBc: true }
 /** 서버가 낮은 스키마 번호를 거절할 때 닫는 코드. */
 const OLD_SCHEMA = 4426
 const OLD_SCHEMA_MESSAGE = '새 버전이 나왔습니다. 새로 고침해 주세요(앱은 업데이트).'
@@ -56,8 +60,7 @@ const RELAY_WAIT_MS = 1200
  * 문서 하나에 대한 협업 세션을 연다.
  *
  * 본문의 원천은 서버 REST가 아니라 Y.Doc이다. 세 경로로 동기화된다.
- *   - WebSocket 릴레이  : 다른 사람 / 다른 브라우저
- *   - BroadcastChannel  : 같은 브라우저의 다른 탭 (y-websocket 내장)
+ *   - WebSocket 릴레이  : 다른 사람 / 다른 브라우저 / 같은 브라우저의 다른 탭(BroadcastChannel 은 끈다)
  *   - IndexedDB         : 오프라인 영속. 사람이 바뀌면 지우고, 못 지웠으면 쓰지 않는다(`localCache`)
  *
  * 세션은 docId마다 새로 만들어야 하므로 호출하는 컴포넌트를 docId로 key 한다.
@@ -71,7 +74,11 @@ export function useCollabSession(docId: string): CollabSession | null {
     // 복원할 수 없어 버전 기록·되돌리기가 성립하지 않는다. 대신 문서가 계속
     // 커지므로, 릴레이(scripts/collab.js · backend realtime/yjs.py)도 같은 설정이어야 한다.
     const doc = new Y.Doc({ gc: false })
-    const provider = new WebsocketProvider(relayUrl(), docId, doc, RELAY_PARAMS)
+    // 옛 이름 사본을 합친 뒤에 붙는다(아래 `ready`).
+    const provider = new WebsocketProvider(relayUrl(), docId, doc, {
+      ...RELAY_PARAMS,
+      connect: false,
+    })
     const persistence =
       docCacheUsable() && !uncachedDocs.has(docId)
         ? new IndexeddbPersistence(docCacheName(docId), doc)
@@ -89,8 +96,7 @@ export function useCollabSession(docId: string): CollabSession | null {
       if (event.code === 4403 || event.code === 4423) {
         // 열람 권한이 회수됐다(백엔드 #421, 붙을 때나 60초 재검증). 다시 붙어도 같다. 볼 수 없게 된
         // 내용을 이 브라우저에 남기지 않고(사용자 결정) 문서·트리를 다시 받는다. 문서 화면은 그 403 으로
-        // 권한 없음 화면이 된다(`DocPane`). 그사이 친 글은 남지 않는다. 같은 브라우저의 다른 탭과
-        // 잇는 통로도 끊는다(y-websocket 은 서버가 닫아도 그건 열어 둔다).
+        // 권한 없음 화면이 된다(`DocPane`). 그사이 친 글은 남지 않는다. 옛 이름 사본도 지운다.
         // ponytail: 같은 문서를 연 다른 탭은 사본이 지워진 뒤 자기 4403(60초 안)까지 편집마다 닫힌 DB 에
         // 쓰다 예외를 낸다(사본 자체는 안 남는다). 사람이 바뀔 때 사본을 지우는 `localCache` 도 같다.
         provider.disconnect()
@@ -101,6 +107,7 @@ export function useCollabSession(docId: string): CollabSession | null {
         // 잠김이 바뀌어 화면이 새로 만들어지는 경로(`DocPane` key)는 이걸 기다리지 않으므로, 지우는 동안은
         // 사본 없이 열게 먼저 표시하고 지우기에 성공해야 뺀다.
         if (persistence) uncachedDocs.add(docId)
+        globalThis.indexedDB?.deleteDatabase(legacyDocCacheName(docId))
         const cleared = persistence?.clearData().then(
           () => {
             uncachedDocs.delete(docId)
@@ -164,8 +171,18 @@ export function useCollabSession(docId: string): CollabSession | null {
       provider.once('sync', settle)
       relayTimeout = window.setTimeout(settle, RELAY_WAIT_MS)
     }
-    if (persistence) persistence.once('synced', afterLocal)
-    else afterLocal()
+    // 옛 이름 사본의 못 올린 글까지 합친 뒤에 릴레이에 붙고 빈 문서를 판단한다. 옛 사본에만 글이 있는 문서를
+    // 빈 문서로 보고 초안을 심지 않게. 합친 글은 새 이름 사본에 쓰이고 릴레이로도 나간다.
+    const ready = persistence
+      ? Promise.all([persistence.whenSynced, readLegacyCache(docId)]).then(([, legacy]) => {
+          if (legacy && !cancelled) Y.applyUpdate(doc, legacy)
+        })
+      : Promise.resolve()
+    void ready.then(() => {
+      if (cancelled) return
+      provider.connect()
+      afterLocal()
+    })
 
     return () => {
       cancelled = true
@@ -177,6 +194,27 @@ export function useCollabSession(docId: string): CollabSession | null {
   }, [docId, reopened])
 
   return session
+}
+
+/**
+ * 옛 이름(스키마 번호 없는) 사본의 내용. 없으면 `null`. 본 문서에 옛 이름으로 사본을 물리면 새 칩이 옛 사본에
+ * 쓰여 옛 탭이 읽고 지운다. 그래서 임시 문서에 따로 읽어 내용만 넘기고, 옛 사본은 그대로 둔다.
+ * ponytail: 전원이 새 번들로 넘어간 뒤 이 합치기와 옛 사본을 걷는다.
+ */
+export async function readLegacyCache(docId: string): Promise<Uint8Array | null> {
+  const name = legacyDocCacheName(docId)
+  if (!(await hasDocCache(name))) return null
+  const tmp = new Y.Doc({ gc: false })
+  const old = new IndexeddbPersistence(name, tmp)
+  try {
+    await old.whenSynced
+    return Y.encodeStateAsUpdate(tmp)
+  } catch {
+    return null
+  } finally {
+    void old.destroy()
+    tmp.destroy()
+  }
 }
 
 /** 제목만 바꾸려고 연 연결이 서버 상태를 받아 오기까지 기다리는 한도. */

@@ -1,7 +1,8 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
-import { COLLAB_SCHEMA, setCollabTitle, useCollabSession } from './useCollabSession'
+import * as Y from 'yjs'
+import { readLegacyCache, setCollabTitle, useCollabSession } from './useCollabSession'
 
 const cache = vi.hoisted(() => ({
   usable: true,
@@ -11,6 +12,8 @@ const cache = vi.hoisted(() => ({
   gate: null as Promise<void> | null,
   /** 켜면 사본 지우기가 실패한다. */
   failClear: false,
+  /** 브라우저에 있는 사본(이름 → 내용). */
+  stored: {} as Record<string, Uint8Array>,
 }))
 const toastError = vi.hoisted(() => vi.fn())
 vi.mock('@/components/ui/ToastContext', () => ({ toastApi: { error: toastError } }))
@@ -33,15 +36,20 @@ vi.mock('@/lib/queryClient', () => ({
 }))
 
 vi.mock('./localCache', () => ({
+  COLLAB_SCHEMA: 2,
   docCacheName: (docId: string) => `zenith.doc.${docId}`,
+  legacyDocCacheName: (docId: string) => `legacy.${docId}`,
+  hasDocCache: (name: string) => Promise.resolve(name in cache.stored),
   docCacheUsable: () => cache.usable,
 }))
 vi.mock('y-indexeddb', () => ({
   IndexeddbPersistence: class {
     name: string
-    constructor(name: string) {
+    whenSynced = Promise.resolve()
+    constructor(name: string, doc: Y.Doc) {
       this.name = name
       cache.opened.push(name)
+      if (cache.stored[name]) Y.applyUpdate(doc, cache.stored[name])
     }
     clearData() {
       cache.cleared.push(this.name)
@@ -174,9 +182,10 @@ test('릴레이 주소에 본문 스키마 번호를 싣는다', async () => {
   relay.options.length = 0
   await open('s')
   void setCollabTitle('s', '제목').catch(() => undefined)
+  // BroadcastChannel 은 끈다. 옛 탭이 그 길로 새 탭의 칩을 지우지 못하게.
   expect(relay.options).toEqual([
-    { params: { schema: String(COLLAB_SCHEMA) } },
-    { params: { schema: String(COLLAB_SCHEMA) } },
+    { params: { schema: '2' }, disableBc: true, connect: false },
+    { params: { schema: '2' }, disableBc: true },
   ])
   // 제목 연결도 정리한다.
   relay.closed.at(-1)!({ code: 4404 })
@@ -202,4 +211,36 @@ test('스키마가 낮다고 닫히면(4426) 새로 고침을 한 번 알리고 
   const renamed = setCollabTitle('h', '새 제목')
   relay.closed.at(-1)!({ code: 4426 })
   await expect(renamed).rejects.toThrow('새 버전이 나왔습니다')
+})
+
+test('옛 이름 사본의 글을 따로 읽어 합치고, 옛 사본은 본 문서에 물리지 않는다', async () => {
+  const old = new Y.Doc()
+  old.getText('t').insert(0, '오프라인으로 친 글')
+  cache.stored['legacy.m'] = Y.encodeStateAsUpdate(old)
+  try {
+    const update = await readLegacyCache('m')
+    const merged = new Y.Doc()
+    Y.applyUpdate(merged, update!)
+    expect(merged.getText('t').toString()).toBe('오프라인으로 친 글')
+    // 옛 사본이 없으면 열지 않는다(없는 저장소를 새로 만들지 않게).
+    cache.opened.length = 0
+    expect(await readLegacyCache('none')).toBeNull()
+    expect(cache.opened).toEqual([])
+
+    // 세션은 새 이름 사본을 본 문서에, 옛 이름 사본은 따로 연다. 합친 뒤에야 릴레이에 붙는다.
+    cache.usable = true
+    cache.opened.length = 0
+    let text = ''
+    function Editor() {
+      text = useCollabSession('m')?.doc.getText('t').toString() ?? ''
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(createElement(Editor)))
+    expect(cache.opened).toEqual(['zenith.doc.m', 'legacy.m'])
+    expect(text).toBe('오프라인으로 친 글')
+    act(() => root.unmount())
+  } finally {
+    delete cache.stored['legacy.m']
+  }
 })
