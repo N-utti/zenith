@@ -198,6 +198,8 @@ class Document(Base):
     locked: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sql_text("false"))
     # 상단 고정(README 81) — 폴더와 같다
     pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 폴더 안에서의 순서(03 에 없던 칸, README 84) — `folders.sort` 와 같은 뜻. 0 은 손대지 않은 것(이름순으로 맨 위)
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
 
 # 문서 **목록**(트리·휴지통·홈·검색)에 붙이는 로더 옵션. 목록은 제목·시각만 쓰는데, 엔티티를 그냥 뽑으면

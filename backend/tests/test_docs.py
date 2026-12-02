@@ -152,6 +152,7 @@ async def test_folders_and_tree(client: AsyncClient, users: Users, app_db) -> No
         "ai_source",
         "locked",
         "pinned_at",
+        "sort",
     }
 
 
@@ -935,3 +936,132 @@ async def test_pin_is_not_committed_by_a_later_denial(
     # 고정만 보내면 된다 — 볼 수 있는 임원이다(README 81 d)
     r = await client.patch(url, json={"pinned": True}, headers=csrf(client))
     assert r.status_code == 200 and r.json()["pinned_at"] is not None
+
+
+async def test_tree_order(client: AsyncClient, users: Users, app_db) -> None:
+    """순서(README 84) — 한 폴더 아래를 적힌 순서대로 매긴다. 누구나 바꾸고, 수정 시각은 그대로고, 잠긴 문서도 된다.
+    새로 만든 것·옮긴 것은 맨 위(0)로 온다."""
+    root = await _root(app_db)
+    await login(client, "jaeho@zenith.co.kr")
+    ga, na, da = [await _doc(client, root.id, t) for t in ("가", "나", "다")]
+    r = await client.patch(f"/api/docs/{na['id']}", json={"locked": True}, headers=csrf(client))
+    assert r.status_code == 200
+    a, b = [
+        (
+            await client.post(
+                "/api/folders", json={"title": t, "parent_id": str(root.id)}, headers=csrf(client)
+            )
+        ).json()
+        for t in ("A", "B")
+    ]
+    secret = (
+        await client.post(
+            "/api/folders",
+            json={"title": "임원", "parent_id": str(root.id), "min_role": "exec"},
+            headers=csrf(client),
+        )
+    ).json()
+    mine = (
+        await client.post(
+            "/api/folders",
+            json={"title": "내 것", "private": True, "allowed_users": [str(users.member.id)]},
+            headers=csrf(client),
+        )
+    ).json()
+    inner = await _doc(client, a["id"], "안")
+    long_ago = datetime(2026, 1, 1, tzinfo=UTC)
+    await app_db.execute(update(Document).values(updated_at=long_ago))
+    await app_db.flush()
+
+    async def order(**body) -> int:
+        r = await client.put("/api/tree/order", json=body, headers=csrf(client))
+        return r.status_code
+
+    async def tree() -> tuple[list[str], list[str]]:
+        t = (await client.get("/api/tree")).json()
+        return (
+            [f["title"] for f in t["folders"] if f["parent_id"] == str(root.id)],
+            [d["title"] for d in t["docs"] if d["folder_id"] == str(root.id)],
+        )
+
+    await login(client, "sujin@zenith.co.kr")  # 임원이 아니어도 바꾼다
+    assert await tree() == (["A", "B"], ["가", "나", "다"])
+    here = str(root.id)
+    assert (
+        await order(parent_id=here, folders=[b["id"], a["id"]], docs=[da["id"], ga["id"], na["id"]])
+        == 204
+    )
+    assert await tree() == (["B", "A"], ["다", "가", "나"])
+    t = (await client.get("/api/tree")).json()
+    assert {d["title"]: d["sort"] for d in t["docs"]} == {"다": 1, "가": 2, "나": 3, "안": 0}
+    assert all(datetime.fromisoformat(d["updated_at"]) == long_ago for d in t["docs"])
+    audits = list(
+        (
+            await app_db.execute(select(AuditEvent).where(AuditEvent.kind == "docs.reordered"))
+        ).scalars()
+    )
+    assert [(e.target_id, e.detail) for e in audits] == [(root.id, {"folders": 2, "docs": 3})]
+
+    # 일부만 적으면 적힌 것만 매긴다(「가」 는 2 그대로라 「다」 와 같은 번호 — 같으면 이름순).
+    # 새 문서와 옮겨 온 문서는 0 이라 맨 위에 이름순
+    assert await order(parent_id=here, docs=[na["id"], da["id"]]) == 204
+    await _doc(client, root.id, "라")
+    r = await client.patch(
+        f"/api/docs/{inner['id']}", json={"folder_id": here}, headers=csrf(client)
+    )
+    assert r.json()["sort"] == 0
+    assert (await tree())[1] == ["라", "안", "나", "가", "다"]
+    # 순서를 매긴 문서를 다른 폴더로 옮기면 0 으로 돌아간다. 폴더도 같다
+    r = await client.patch(
+        f"/api/docs/{da['id']}", json={"folder_id": a["id"]}, headers=csrf(client)
+    )
+    assert r.json()["sort"] == 0
+    r = await client.patch(
+        f"/api/folders/{b['id']}", json={"parent_id": a["id"]}, headers=csrf(client)
+    )
+    assert r.json()["sort"] == 0
+
+    # 거절 — 다른 폴더의 것, 겹쳐 적은 것, 휴지통 문서, 최상위의 문서, 못 보는 폴더(안·밖), 없는 부모.
+    # 하나라도 틀리면 아무것도 안 바뀐다(문서도 폴더도)
+    gone = await _doc(client, root.id, "버릴 것")
+    r = await client.delete(f"/api/docs/{gone['id']}", headers=csrf(client))
+    assert r.status_code == 204
+    nowhere = "00000000-0000-0000-0000-000000000000"
+    for bad in (
+        {"parent_id": here, "docs": [ga["id"], gone["id"]]},
+        {"parent_id": here, "folders": [a["id"]], "docs": [ga["id"], da["id"]]},
+        {"parent_id": here, "docs": [ga["id"], da["id"]]},
+        {"parent_id": here, "docs": [ga["id"], ga["id"]]},
+        {"parent_id": here, "folders": [b["id"]]},
+        {"parent_id": here, "folders": [a["id"], secret["id"]]},
+        {"parent_id": None, "docs": [ga["id"]]},
+        {"parent_id": secret["id"], "docs": []},
+        {"parent_id": nowhere, "docs": []},
+        {"parent_id": None, "folders": [a["id"]]},
+    ):
+        assert await order(**bad) == 422, bad
+    assert (await tree())[1] == ["라", "안", "나", "가"]
+    t = (await client.get("/api/tree")).json()
+    assert {f["title"]: f["sort"] for f in t["folders"] if f["id"] == a["id"]} == {"A": 2}
+    # 빈 요청은 204 지만 감사에 남지 않는다
+    assert await order(parent_id=here) == 204 and await order(parent_id=None) == 204
+    count = await app_db.scalar(
+        select(func.count()).select_from(AuditEvent).where(AuditEvent.kind == "docs.reordered")
+    )
+    assert count == 2
+
+    # 최상위 — 볼 사람으로 지정받은 남의 개인 폴더는 적어도 자리를 안 바꾼다
+    assert await order(parent_id=None, folders=[mine["id"], here]) == 204
+    t = (await client.get("/api/tree")).json()
+    assert {f["title"]: f["sort"] for f in t["folders"] if f["parent_id"] is None} == {
+        "내 것": 0,
+        "회사 위키": 2,
+    }
+    # 주인은 자기 개인 폴더의 자리를 바꾼다
+    await login(client, "jaeho@zenith.co.kr")
+    assert await order(parent_id=None, folders=[here, mine["id"]]) == 204
+    t = (await client.get("/api/tree")).json()
+    assert {f["title"]: f["sort"] for f in t["folders"] if f["parent_id"] is None} == {
+        "회사 위키": 1,
+        "내 것": 2,
+    }

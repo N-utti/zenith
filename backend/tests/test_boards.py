@@ -218,10 +218,11 @@ async def test_pin_exec_only_and_pinned_first(client: AsyncClient, users: Users,
         .scalars()
         .all()
     )
-    assert [(a.detail["post_id"], a.detail["pinned"]) for a in pins] == [
+    # ORDER BY 없는 SELECT 는 순서를 약속하지 않는다(CI 에서 비결정적으로 실패했다) — 집합으로 본다
+    assert {(a.detail["post_id"], a.detail["pinned"]) for a in pins} == {
         (str(old0.id), True),
         (str(old1.id), True),
-    ]
+    } and len(pins) == 2
 
     # 고정글이 먼저(그 안에서 최신순), 그 뒤 나머지 최신순 — 3개씩 끊어도 경계가 맞는다
     r = await client.get(f"/api/boards/{s['notice'].id}/posts?limit=3")
@@ -250,7 +251,9 @@ async def test_pin_exec_only_and_pinned_first(client: AsyncClient, users: Users,
         .scalars()
         .all()
     )
-    assert len(pins) == 3 and pins[-1].detail["pinned"] is False
+    assert sorted((a.detail["post_id"], a.detail["pinned"]) for a in pins) == sorted(
+        [(str(old0.id), True), (str(old1.id), True), (str(old1.id), False)]
+    )
 
 
 async def test_post_comments(client: AsyncClient, users: Users, app_db) -> None:

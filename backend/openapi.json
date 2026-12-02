@@ -746,6 +746,41 @@
         }
       }
     },
+    "/api/tree/order": {
+      "put": {
+        "tags": [
+          "docs"
+        ],
+        "summary": "한 폴더 바로 아래의 순서를 한 번에 정한다 — 적힌 순서대로 sort 를 1부터 매긴다",
+        "description": "순서는 전 직원이 같이 본다(README 84). 이름을 바꾸고 옮기는 것처럼 그 폴더를 보는 사람이면 누구나 바꾼다.\n내용 변경이 아니라 문서의 수정 시각은 그대로고 잠긴 문서도 된다.",
+        "operationId": "reorder_tree_api_tree_order_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TreeOrderIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/trash": {
       "get": {
         "tags": [
@@ -10442,6 +10477,10 @@
             ],
             "title": "Pinned At"
           },
+          "sort": {
+            "type": "integer",
+            "title": "Sort"
+          },
           "ydoc": {
             "anyOf": [
               {
@@ -10465,6 +10504,7 @@
           "ai_source",
           "locked",
           "pinned_at",
+          "sort",
           "ydoc"
         ],
         "title": "DocDetail"
@@ -10552,6 +10592,10 @@
               }
             ],
             "title": "Pinned At"
+          },
+          "sort": {
+            "type": "integer",
+            "title": "Sort"
           }
         },
         "type": "object",
@@ -10564,7 +10608,8 @@
           "deleted_at",
           "ai_source",
           "locked",
-          "pinned_at"
+          "pinned_at",
+          "sort"
         ],
         "title": "DocOut"
       },
@@ -15039,6 +15084,43 @@
         },
         "type": "object",
         "title": "TodoPatchIn"
+      },
+      "TreeOrderIn": {
+        "properties": {
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "folders": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Folders"
+          },
+          "docs": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Docs"
+          }
+        },
+        "type": "object",
+        "title": "TreeOrderIn",
+        "description": "한 폴더 바로 아래의 순서(README 84). 적힌 순서대로 `sort` 를 1부터 매긴다. 안 적힌 것은 그대로다."
       },
       "TreeOut": {
         "properties": {

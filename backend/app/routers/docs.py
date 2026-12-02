@@ -128,6 +128,7 @@ class DocOut(BaseModel):
     # 잠금(README 70) — true 면 내용·제목·이동·휴지통이 423 `DOC_LOCKED`. 화면은 읽기 전용으로 연다
     locked: bool
     pinned_at: datetime | None  # 상단 고정(README 81) — FolderOut 과 같다
+    sort: int  # 폴더 안에서의 순서(README 84) — 작은 것이 위, 같으면 이름순. `PUT /tree/order` 가 매긴다
 
 
 class DocDetail(DocOut):
@@ -156,6 +157,14 @@ class DocPatchIn(BaseModel):
 class TreeOut(BaseModel):
     folders: list[FolderOut]
     docs: list[DocOut]
+
+
+class TreeOrderIn(BaseModel):
+    """한 폴더 바로 아래의 순서(README 84). 적힌 순서대로 `sort` 를 1부터 매긴다. 안 적힌 것은 그대로다."""
+
+    parent_id: uuid.UUID | None = None  # null 은 최상위 — 폴더만 있다
+    folders: list[uuid.UUID] = Field(default_factory=list, max_length=1000)
+    docs: list[uuid.UUID] = Field(default_factory=list, max_length=1000)
 
 
 class VersionMeta(BaseModel):
@@ -236,6 +245,7 @@ def _doc_out(doc: Document, editor: User | None) -> DocOut:
         ai_source=doc.ai_source,
         locked=doc.locked,
         pinned_at=doc.pinned_at,
+        sort=doc.sort,
     )
 
 
@@ -406,12 +416,94 @@ async def tree(user: User = Depends(current_user), db: AsyncSession = Depends(ge
         .options(*DOC_LIST_OPTS)
         .outerjoin(User, User.id == Document.updated_by)
         .where(Document.deleted_at.is_(None), Document.folder_id.in_(visible))
-        .order_by(Document.title, Document.id)  # folder_id 는 무작위 UUID 라 정렬 기준이 못 된다
+        # folder_id 는 무작위 UUID 라 정렬 기준이 못 된다
+        .order_by(Document.sort, Document.title, Document.id)
     )
     return TreeOut(
         folders=await _folder_out(db, folders),
         docs=[_doc_out(doc, editor) for doc, editor in rows],
     )
+
+
+@router.put(
+    "/tree/order",
+    status_code=204,
+    summary="한 폴더 바로 아래의 순서를 한 번에 정한다 — 적힌 순서대로 sort 를 1부터 매긴다",
+)
+async def reorder_tree(
+    body: TreeOrderIn,
+    request: Request,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """순서는 전 직원이 같이 본다(README 84). 이름을 바꾸고 옮기는 것처럼 그 폴더를 보는 사람이면 누구나 바꾼다.
+    내용 변경이 아니라 문서의 수정 시각은 그대로고 잠긴 문서도 된다."""
+    if body.parent_id is not None:
+        await _require_folder(db, body.parent_id, user)
+    elif body.docs:
+        raise ApiError(422, "VALIDATION", "문서는 폴더 안에만 있습니다.")
+    if not body.folders and not body.docs:
+        return  # 바꿀 것이 없다 — 감사도 남기지 않는다
+    # 두 SELECT 는 행을 잠근다(FOR UPDATE, id 순) — 읽은 뒤 commit 사이에 끼어든 이동·편집을 덮어쓰지 않게(리뷰):
+    # 잠금 없이는 옮겨진 것이 새 폴더에서 엉뚱한 번호를 받고, 문서는 읽어 둔 옛 수정 시각이 다시 적힌다
+    # (`_keep_updated_at`). 잠그면 먼저 끝난 이동은 여기 조건(부모)에서 빠져 422 가 되고, 뒤따르는 이동·편집은 기다린다.
+    # FOR NO KEY UPDATE(`key_share`) — sort 는 키가 아니다. 그냥 FOR UPDATE 는 외래키 확인(FOR KEY SHARE)과도
+    # 부딪혀, 같은 순간 이 폴더의 문서를 형제 폴더로 옮기는 요청과 서로를 기다리다 한쪽이 500 이 됐다(보안 리뷰, 재현)
+    folders = {
+        f.id: f
+        for f in (
+            await db.execute(
+                select(Folder)
+                .where(
+                    Folder.id.in_(body.folders),
+                    Folder.id.in_(acl.visible_folder_ids(user)),
+                    Folder.parent_id == body.parent_id
+                    if body.parent_id is not None
+                    else Folder.parent_id.is_(None),
+                )
+                .order_by(Folder.id)
+                .with_for_update(of=Folder, key_share=True)
+            )
+        ).scalars()
+    }
+    docs = {
+        d.id: d
+        for d in (
+            await db.execute(
+                select(Document)
+                .options(*DOC_LIST_OPTS)
+                .where(
+                    Document.id.in_(body.docs),
+                    Document.folder_id == body.parent_id,
+                    Document.deleted_at.is_(None),
+                )
+                .order_by(Document.id)
+                .with_for_update(key_share=True)
+                # 같은 세션이 먼저 읽어 둔 행이 있어도 잠근 뒤의 값으로 다시 채운다(`_get_doc` 의 lock 과 같다)
+                .execution_options(populate_existing=True)
+            )
+        ).scalars()
+    }
+    # 다른 폴더의 것·못 보는 것·없는 것·겹쳐 적은 것은 전부 여기서 걸린다(개수가 안 맞는다)
+    if len(folders) != len(body.folders) or len(docs) != len(body.docs):
+        raise ApiError(422, "VALIDATION", "이 폴더 바로 아래에 있는 것만 순서를 바꿀 수 있습니다.")
+    for n, fid in enumerate(body.folders, 1):
+        # 남의 개인 폴더는 자리를 안 바꾼다 — 개인 폴더 자체는 주인만 고친다(README 74, update_folder 와 같다)
+        if folders[fid].owner_id in (None, user.id):
+            folders[fid].sort = n
+    for n, did in enumerate(body.docs, 1):
+        if docs[did].sort != n:
+            docs[did].sort = n
+            _keep_updated_at(docs[did])
+    audit.record(
+        db,
+        "docs.reordered",
+        request=request,
+        actor_id=user.id,
+        target_id=body.parent_id,
+        detail={"folders": len(body.folders), "docs": len(body.docs)},
+    )
+    await db.commit()
 
 
 # `/tree` 가 휴지통을 빼므로 되돌리려면 이 목록이 있어야 한다(문서 주소를 외우고 있지 않는 한).
@@ -537,6 +629,9 @@ async def update_folder(
             # 개인 폴더끼리도 경계다(README 74, 리뷰) — 볼 사람으로 지정받은 사람이 남의 하위 폴더를 자기 개인 폴더로
             # 통째로 가져가거나, 볼 사람이 다른 폴더로 옮겨 주인이 고르지 않은 사람에게 보여 주지 못하게
             await acl.require_same_private_root(db, user, folder.id, changes["parent_id"])
+    if "parent_id" in changes and changes["parent_id"] != folder.parent_id:
+        # 옮기면 새 자리의 맨 위로(README 84) — 옛 부모 아래에서의 번호를 들고 가면 엉뚱한 자리에 낀다
+        changes.setdefault("sort", 0)
     for key, value in changes.items():
         if value is None and key != "parent_id":  # NOT NULL 컬럼 — DB 409 대신 422
             raise ApiError(422, "VALIDATION", f"{key} 는 null 일 수 없습니다.")
@@ -928,6 +1023,8 @@ async def update_doc(
                 detail={"into": now, "from": str(doc.folder_id), "to": str(changes["folder_id"])}
                 | ({"title": doc.title} if now else {}),
             )
+    if changes.get("folder_id") not in (None, doc.folder_id):
+        doc.sort = 0  # 옮기면 새 폴더의 맨 위로(README 84)
     for key, value in changes.items():
         if value is None:
             raise ApiError(422, "VALIDATION", f"{key} 는 null 일 수 없습니다.")
