@@ -382,8 +382,20 @@ async def test_lockout_needs_the_same_ip_as_the_failures(
 
 
 async def test_failures_from_one_ip_are_throttled_across_emails(
-    client: AsyncClient, users: Users, app_db
+    client: AsyncClient, users: Users, app_db, monkeypatch
 ) -> None:
+    # 기본은 꺼져 있다(0) — 모든 접속이 주소 하나로 보이는 배포에서 전원이 잠기지 않게
+    for i in range(30):
+        app_db.add(
+            AuditEvent(
+                kind="auth.login_fail", ip="127.0.0.1", detail={"email": f"y{i}@zenith.co.kr"}
+            )
+        )
+    await app_db.flush()
+    assert settings.login_max_failures_per_ip == 0
+    assert (await login(client, "sujin@zenith.co.kr")).status_code == 204
+    await client.post("/api/auth/logout", headers=csrf(client))
+    monkeypatch.setattr(settings, "login_max_failures_per_ip", 30)
     for i in range(settings.login_max_failures_per_ip):
         app_db.add(
             AuditEvent(

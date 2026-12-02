@@ -456,6 +456,35 @@ async def test_revoked_session_closes_socket_on_next_edit(
                 await asyncio.wait_for(ws.receive_bytes(), timeout=1)
 
 
+async def test_role_downgrade_closes_socket_on_recheck(
+    app: FastAPI, users: Users, app_db, monkeypatch
+) -> None:
+    """등급을 내리면 등급 폴더 문서에 열려 있던 소켓도 다음 재검증에서 닫힌다(보안 점검 2026-12-02).
+    접속 때 읽은 등급으로 판정하면 끊길 때까지 계속 읽고 쓴다."""
+    from app.models import User
+    from app.realtime import yjs as mod
+
+    monkeypatch.setattr(mod, "REAUTH_INTERVAL", timedelta(seconds=0.3))
+    async with ws_client(app) as client:
+        await login(client, "donghyun@zenith.co.kr")  # 팀장
+        doc_id = await _doc_id(client, app_db)
+        folder_id = await app_db.scalar(
+            select(Document.folder_id).where(Document.id == uuid.UUID(doc_id))
+        )
+        await app_db.execute(update(Folder).where(Folder.id == folder_id).values(min_role="lead"))
+        await app_db.flush()
+        async with aconnect_ws(f"https://test/api/yjs/{doc_id}", client) as ws:
+            await Peer(ws).connect()
+            await asyncio.sleep(0.4)  # 팀장인 동안은 재검증을 지나도 살아 있다
+            # 테스트는 세션 하나를 같이 써서 소켓이 쥔 사용자 객체도 함께 바뀐다. 실서버처럼(재검증마다 새 세션)
+            # 소켓의 객체는 옛 등급으로 남게 떼어 낸다 — 재검증이 새로 읽지 않으면 닫히지 않는다
+            app_db.expunge(users.lead)
+            await app_db.execute(update(User).where(User.id == users.lead.id).values(role="member"))
+            await app_db.flush()
+            await expect_close(ws, 4403)
+        await rooms_empty()
+
+
 async def test_title_projection_does_not_undo_tree_rename(
     app: FastAPI, users: Users, app_db
 ) -> None:
@@ -652,8 +681,12 @@ async def test_locked_doc_rejects_edits(app: FastAPI, users: Users, app_db, monk
             await a.connect()
             await b.connect()
             await a.edit(write_paragraph("잠그기 전"))
-            await a.edit(lambda d: d.get("default", type=XmlFragment).children.append(XmlElement("p")))
-            await a.edit(lambda d: d.get("default", type=XmlFragment).children.__delitem__(1))  # 삭제 목록을 만든다
+            await a.edit(
+                lambda d: d.get("default", type=XmlFragment).children.append(XmlElement("p"))
+            )
+            await a.edit(
+                lambda d: d.get("default", type=XmlFragment).children.__delitem__(1)
+            )  # 삭제 목록을 만든다
             await b.pump()
             await set_locked(True)  # 열려 있던 방에 바로 먹는다
             await a.edit(write_paragraph("잠근 뒤"))

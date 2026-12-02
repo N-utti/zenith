@@ -78,6 +78,9 @@ def _now() -> datetime:
 async def _verify_credentials(db: AsyncSession, email: str, password: str) -> User | None:
     """이메일·비밀번호가 맞으면 사용자, 아니면 None. 활성 여부는 여기서 보지 않는다."""
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    # 해시 검증(argon2, 수백 ms)을 기다리는 동안 DB 커넥션을 쥐지 않는다 — 동시 로그인 15건이 풀(5+10)을 다 쓰면
+    # 다른 API 가 전부 멈춘다(보안 점검 2026-12-02). 읽기만 했으니 커밋은 커넥션을 돌려주는 일뿐이다
+    await db.commit()
     ok = await verify_password_async(password, user.pw_hash if user else _DUMMY_HASH)
     return user if user is not None and ok else None
 
@@ -121,8 +124,11 @@ async def login(
     # 이메일 기준은 (이메일, IP) 쌍으로 센다 — 남의 주소를 두드려 그 사람을 잠그지 못하게.
     # IP 기준은 이메일을 바꿔 가며 두드리는 걸 막는다. 둘이 합쳐 IP 당 시도 총량이 갇힌다.
     by_email = await audit.count_since(db, "auth.login_fail", window_start, ip=ip, email=email)
-    by_ip = await audit.count_since(db, "auth.login_fail", window_start, ip=ip) if ip else 0
-    if by_email >= settings.login_max_failures or by_ip >= settings.login_max_failures_per_ip:
+    ip_cap = settings.login_max_failures_per_ip  # 0 이면 끔(config.py)
+    by_ip = (
+        await audit.count_since(db, "auth.login_fail", window_start, ip=ip) if ip and ip_cap else 0
+    )
+    if by_email >= settings.login_max_failures or (ip_cap and by_ip >= ip_cap):
         raise ApiError(
             429,
             "AUTH_THROTTLED",

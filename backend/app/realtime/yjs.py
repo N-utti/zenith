@@ -411,7 +411,8 @@ async def yjs_endpoint(websocket: WebSocket, doc_id: uuid.UUID) -> None:
                 try:
                     async with session_scope() as db:
                         # 회수됐으면 ApiError → 아래서 닫힌다. exp 는 안 본다(deps.authenticate 참조)
-                        await authenticate(websocket.cookies, db, verify_exp=False)
+                        # 사용자를 새로 읽는다 — 접속 때의 등급으로 판정하면 등급을 내려도 소켓이 남는다(보안 점검 2026-12-02)
+                        user, _session = await authenticate(websocket.cookies, db, verify_exp=False)
                         # 등급·사람 지정을 바꿔 권한을 회수해도 열린 소켓이 1분 안에 닫히게(README 57, 보안 리뷰)
                         allowed = await acl.can_view_doc(db, user, doc_id)
                         room.locked = bool(
