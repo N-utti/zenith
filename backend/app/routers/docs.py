@@ -447,6 +447,8 @@ async def reorder_tree(
     # 두 SELECT 는 행을 잠근다(FOR UPDATE, id 순) — 읽은 뒤 commit 사이에 끼어든 이동·편집을 덮어쓰지 않게(리뷰):
     # 잠금 없이는 옮겨진 것이 새 폴더에서 엉뚱한 번호를 받고, 문서는 읽어 둔 옛 수정 시각이 다시 적힌다
     # (`_keep_updated_at`). 잠그면 먼저 끝난 이동은 여기 조건(부모)에서 빠져 422 가 되고, 뒤따르는 이동·편집은 기다린다.
+    # FOR NO KEY UPDATE(`key_share`) — sort 는 키가 아니다. 그냥 FOR UPDATE 는 외래키 확인(FOR KEY SHARE)과도
+    # 부딪혀, 같은 순간 이 폴더의 문서를 형제 폴더로 옮기는 요청과 서로를 기다리다 한쪽이 500 이 됐다(보안 리뷰, 재현)
     folders = {
         f.id: f
         for f in (
@@ -460,7 +462,7 @@ async def reorder_tree(
                     else Folder.parent_id.is_(None),
                 )
                 .order_by(Folder.id)
-                .with_for_update(of=Folder)
+                .with_for_update(of=Folder, key_share=True)
             )
         ).scalars()
     }
@@ -476,7 +478,7 @@ async def reorder_tree(
                     Document.deleted_at.is_(None),
                 )
                 .order_by(Document.id)
-                .with_for_update()
+                .with_for_update(key_share=True)
                 # 같은 세션이 먼저 읽어 둔 행이 있어도 잠근 뒤의 값으로 다시 채운다(`_get_doc` 의 lock 과 같다)
                 .execution_options(populate_existing=True)
             )
