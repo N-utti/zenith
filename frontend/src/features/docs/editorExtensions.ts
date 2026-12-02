@@ -18,6 +18,7 @@ import {
   safeColor,
 } from './docFormat'
 import { safeHref } from './exportContent'
+import { DocLink, DocLinkInput } from './DocLink'
 import { FileChip } from './FileChip'
 import { openExternal } from '@/lib/desktop'
 import { ImageBlock } from './ImageBlock'
@@ -85,6 +86,8 @@ const OpenLinkOnClick = Extension.create({
 
 type BuildOptions = Pick<CollabSession, 'doc' | 'provider'> & {
   user: { name: string; color: string }
+  /** 지금 문서. 자기 자신으로 가는 바로가기는 넣지 않는다. */
+  docId: string
 }
 
 /** 커서를 올려 둔 빈 줄에만 안내를 띄운다. 노션처럼 조용하게. */
@@ -140,6 +143,7 @@ export function docContentExtensions(): Extensions {
     ...tableExtensions(),
     ImageBlock,
     FileChip,
+    DocLink,
     // 댓글 닻. 미리보기에도 있어야 버전을 되돌릴 때 닻이 살아남는다.
     BlockId,
 
@@ -181,11 +185,12 @@ export const ReadOnlyGuard = Extension.create({
   },
 })
 
-export function buildDocExtensions({ doc, provider, user }: BuildOptions): Extensions {
+export function buildDocExtensions({ doc, provider, user, docId }: BuildOptions): Extensions {
   return [
     ...docContentExtensions(),
     Collaboration.configure({ document: doc }),
     CollaborationCaret.configure({ provider, user }),
     ReadOnlyGuard,
+    DocLinkInput.configure({ selfId: docId }),
   ]
 }

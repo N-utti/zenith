@@ -50,6 +50,8 @@ import { CommentPanel } from './CommentPanel'
 import { DocAiUsesPanel } from './DocAiUsesPanel'
 import { DocAskPanel } from './DocAskPanel'
 import { DocCheckPanel } from './DocCheckPanel'
+import { PICK_DOC_LINK_EVENT } from './DocLink'
+import { DocLinkPicker } from './DocLinkPicker'
 import { DocBreadcrumb } from './DocBreadcrumb'
 import { DocWidthMenu } from './DocWidthMenu'
 import { SplitActions } from './SplitActions'
@@ -1001,6 +1003,7 @@ function DocSurface({
       doc,
       provider,
       user: { name: user.name, color: hueToColor(hueOf(user.id)) },
+      docId: meta.id,
     }),
     editorProps: {
       attributes: { class: 'zenith-editor outline-none' },
@@ -1015,6 +1018,16 @@ function DocSurface({
   })
 
   const { uploading, error: uploadError, clearError } = useFileUpload(editor, meta.id)
+
+  // `/문서 바로가기` 가 쏘는 신호. 고르는 창을 띄운다(파일 칩의 `PICK_FILE_EVENT` 와 같은 길).
+  const [pickingLink, setPickingLink] = useState(false)
+  useEffect(() => {
+    if (!editor) return
+    const dom = editor.view.dom
+    const open = () => setPickingLink(true)
+    dom.addEventListener(PICK_DOC_LINK_EVENT, open)
+    return () => dom.removeEventListener(PICK_DOC_LINK_EVENT, open)
+  }, [editor])
 
   // 사진을 끌어 옮길 때 화면 끝에 닿으면 본문이 그 방향으로 굴러야 한다.
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -1392,6 +1405,19 @@ function DocSurface({
                     <EditorContent editor={editor} className="mt-4" />
                     {!locked && (
                       <InlineAiPopover editor={editor} docId={meta.id} onJump={jumpToText} />
+                    )}
+                    {pickingLink && (
+                      <DocLinkPicker
+                        selfId={meta.id}
+                        onPick={(id) => {
+                          setPickingLink(false)
+                          editor.chain().focus().setDocLink(id).run()
+                        }}
+                        onClose={() => {
+                          setPickingLink(false)
+                          editor.commands.focus()
+                        }}
+                      />
                     )}
                   </>
                 ) : (
