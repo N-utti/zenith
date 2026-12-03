@@ -32,6 +32,7 @@ import { formatBytes } from '@/lib/format'
 import { httpUrl } from '@/lib/serverOrigin'
 import { useCurrentUser } from '@/features/auth/AuthContext'
 import { UNTITLED_DOC, useDoc } from '@/features/docs/api'
+import { useDocLinkClick } from '@/features/docs/docLinkRules'
 import { MentionText } from '@/features/people/MentionText'
 import { AiMarkdown } from '@/features/ai/AiMarkdown'
 import { TaskFormModal } from '@/features/projects/ProjectForms'
@@ -142,10 +143,20 @@ function Attachments({ files }: { files: ChatAttachment[] | null }) {
  * 한계: 카드 하나에 문서 상세(본문 Yjs 상태 포함)를 통째로 받는다. 무거운 문서가 걸린
  * 채널이 느려지면 백엔드에 메시지 응답에 제목을 실어 달라고 한다(계약 변경).
  *
- * 입력창의 보내기 전 미리보기(`Composer`)도 이것을 그린다.
+ * 누르면 넓은 화면은 채팅을 둔 채 오른쪽에 띄우고, 좁은 화면은 그 문서로 옮긴다(`useDocLinkClick`).
+ * 입력창의 보내기 전 미리보기(`Composer`, `preview`)도 이것을 그린다. 거기서는 좁은 화면이어도 옮기지 않는다.
  */
-export function DocCard({ docId, className }: { docId: string; className?: string }) {
+export function DocCard({
+  docId,
+  preview = false,
+  className,
+}: {
+  docId: string
+  preview?: boolean
+  className?: string
+}) {
   const { data: doc, isPending, isError } = useDoc(docId)
+  const open = useDocLinkClick()
   // 조회 중에도 카드 높이를 잡아 둔다. 늦게 뜨면 채널을 연 직후 맨 아래가 가려진다.
   if (isPending)
     return (
@@ -158,6 +169,7 @@ export function DocCard({ docId, className }: { docId: string; className?: strin
   return (
     <Link
       to={`/docs/${docId}`}
+      onClick={(e) => open(e, docId, { stay: preview })}
       className={cn(
         'border-line bg-sunken hover:border-line-strong mt-1.5 flex max-w-xs items-center gap-2.5 rounded-lg border px-3 py-2 transition-colors',
         className,
@@ -698,10 +710,14 @@ const MessageRow = memo(function MessageRow({
                   (isAiCommand(message.body) ? (
                     <>
                       <span className="bg-accent-soft text-accent rounded-sm">/ai</span>
-                      <MentionText body={message.body.trimStart().slice(3)} names={mentionNames} />
+                      <MentionText
+                        body={message.body.trimStart().slice(3)}
+                        names={mentionNames}
+                        docsAside
+                      />
                     </>
                   ) : (
-                    <MentionText body={message.body} names={mentionNames} />
+                    <MentionText body={message.body} names={mentionNames} docsAside />
                   ))}
                 {message.edited_at && (
                   <span

@@ -4,7 +4,7 @@ import { Plugin } from '@tiptap/pm/state'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import { docIdOf, internalPath } from '@/lib/links'
 import { serverOrigin } from '@/lib/serverOrigin'
-import { UNTITLED_DOC } from './api'
+import { docLinkAction, docTitle, docUrl, safeDocId } from './docLinkRules'
 import { DocLinkView } from './DocLinkView'
 import { insertChip } from './FileChip'
 import { DOC_DRAG_TYPE, type DocSummary, type DocTreeData } from './types'
@@ -23,13 +23,7 @@ export const PICK_DOC_LINK_EVENT = 'zenith:pick-doc-link'
 /** 트리에 없는 문서(권한 없음·휴지통·삭제)를 가리키는 칩의 이름. */
 export const HIDDEN_DOC = '볼 수 없는 문서'
 
-/** 문서 id 로 쓸 수 있는 글자면 그대로, 아니면 `null`. 속성은 붙여넣은 HTML 이나 남의 편집(Y.Doc)에서도 온다. */
-export function safeDocId(value: unknown): string | null {
-  return typeof value === 'string' && /^[\w-]{1,64}$/.test(value) ? value : null
-}
-
-/** 문서 화면 주소. 「링크 복사」 와 같은 꼴(서버 주소 기준)이라 채팅에 붙이면 문서 카드가 된다. */
-export const docUrl = (docId: string) => `${serverOrigin() || location.origin}/docs/${docId}`
+export { docLinkAction, docTitle, docUrl, safeDocId }
 
 /**
  * 붙여 넣은 글이 통째로 제니스 문서 주소 하나면 그 문서 id. 문장 속 주소·다른 오리진·다른 화면 주소는 `null`
@@ -49,31 +43,6 @@ export function linkedDoc(
 ): DocSummary | null | undefined {
   if (!tree) return undefined
   return tree.docs.find((doc) => doc.id === docId) ?? null
-}
-
-export const docTitle = (doc: DocSummary) => doc.title || UNTITLED_DOC
-
-/**
- * 칩을 눌렀을 때 할 일.
- * - `browser`: Ctrl/⌘·가운데 클릭. 가로채지 않아 브라우저가 새 탭으로 연다.
- * - `none`: 볼 수 없는 문서, 또는 본 화면에 열린 문서 자신(같은 문서 두 벌 방지, AppLayout 과 같은 규칙).
- * - `split`: 넓은 화면. 오른쪽 칸에 연다(이미 열린 오른쪽 칸 안의 칩이면 그 칸을 바꾼다).
- * - `navigate`: 오른쪽 칸이 뜨지 않는 좁은 화면. 그 문서로 옮긴다.
- */
-export function docLinkAction(input: {
-  docId: string
-  visible: boolean
-  /** 본 화면(주소)에 열린 문서. */
-  mainDocId: string | undefined
-  /** 오른쪽 칸이 뜨는 폭인지(AppLayout 의 `xl`). */
-  wide: boolean
-  event: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey'>
-}): 'browser' | 'none' | 'split' | 'navigate' {
-  const { event } = input
-  // Shift·Alt 클릭은 가로챈다. 데스크톱 셸에서 Shift 클릭이 주소창 없는 새 창을 띄운다.
-  if (event.button !== 0 || event.ctrlKey || event.metaKey) return 'browser'
-  if (!input.visible || input.docId === input.mainDocId) return 'none'
-  return input.wide ? 'split' : 'navigate'
 }
 
 /**
