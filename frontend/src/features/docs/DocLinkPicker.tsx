@@ -3,15 +3,15 @@ import { FileLock, FileText } from 'lucide-react'
 import { Modal } from '@/components/ui/Modal'
 import { cn } from '@/lib/cn'
 import { useTree } from './api'
-import { docTitle } from './DocLink'
+import { docTitle } from './docLinkRules'
 import { byRecent, foldersTo } from './tree'
 
 /** 한 번에 보이는 문서 수. 더 찾으려면 제목을 친다. */
 const LIMIT = 50
 
 /**
- * 문서 바로가기로 넣을 문서를 고른다(`/문서 바로가기`). 목록은 트리 그대로(내가 볼 수 있는 문서)이고, 지금
- * 문서 자신은 뺀다. 최근 고친 것부터, 폴더 경로를 흐리게 같이 보인다.
+ * 문서 바로가기(`/문서 바로가기`)나 채팅의 문서 카드(입력창의 문서 붙이기)로 넣을 문서를 고른다. 목록은 트리
+ * 그대로(내가 볼 수 있는 문서)이고, `selfId`(지금 문서 자신)는 뺀다. 최근 고친 것부터, 폴더 경로를 흐리게 같이 보인다.
  * ponytail: 제목만 찾는다. 본문까지 찾으려면 `/search` 를 붙인다.
  */
 export function DocLinkPicker({
@@ -19,7 +19,7 @@ export function DocLinkPicker({
   onPick,
   onClose,
 }: {
-  selfId: string
+  selfId?: string
   onPick: (docId: string) => void
   onClose: () => void
 }) {
@@ -44,7 +44,7 @@ export function DocLinkPicker({
   const active = Math.min(index, rows.length - 1)
 
   return (
-    <Modal open onClose={onClose} title="문서 바로가기" size="md">
+    <Modal open onClose={onClose} title="문서 고르기" size="md">
       <input
         autoFocus
         value={query}

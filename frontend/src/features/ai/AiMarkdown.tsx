@@ -71,7 +71,7 @@ function Anchor({
         </>
       )
     }
-    // 화면에서는 채팅 본문 링크(MentionText)처럼 앱 안에서 옮긴다. 새 탭은 데스크탑 셸에서 주소창 없는
+    // 화면에서는 앱 안에서 옮긴다(채팅 본문의 문서 칩과 달리 오른쪽에 열지는 않는다). 새 탭은 데스크탑 셸에서 주소창 없는
     // 창이 된다. 라우터 밖은 편집기에 넣을 HTML 을 굽는 `markdownToHtml` 이다.
     if (routed) return <Link to={href}>{children}</Link>
     return (
