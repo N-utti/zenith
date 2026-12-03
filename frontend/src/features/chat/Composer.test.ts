@@ -1,6 +1,6 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { expect, test, vi } from 'vitest'
 import { DOC_DRAG_TYPE } from '@/features/docs/types'
 import { MentionText } from '@/features/people/MentionText'
@@ -17,7 +17,7 @@ vi.mock('@/features/docs/api', async (original) => ({
   useTree: () => ({
     data: {
       folders: [],
-      docs: ['d-1', 'd-2', 'd-gone'].map((id, i) => ({
+      docs: ['d-1', 'd-2', 'd-gone', 'd-wait'].map((id, i) => ({
         id,
         title: `문서 ${id}`,
         folder_id: 'f-1',
@@ -298,12 +298,21 @@ test('문서 주소만 붙여 넣으면 카드가 붙고, 글과 함께 doc_ref 
   expect(paste(`이거 보세요 ${location.origin}/docs/d-1`).defaultPrevented).toBe(false)
   // 문서 목록 주소는 문서 하나가 아니다.
   expect(paste(`${location.origin}/docs`).defaultPrevented).toBe(false)
+  // 문서 id 로 쓸 수 없는 글자는 카드로 달지 않는다.
+  expect(paste(`${location.origin}/docs/a%2Fb`).defaultPrevented).toBe(false)
 
   expect(paste(`  ${location.origin}/docs/d-1  `).defaultPrevented).toBe(true)
   expect(container.textContent).toContain('3분기 계획')
-  // 서버는 글 없는 카드를 거절한다. 글을 써야 보낸다.
-  expect(sendButton().disabled).toBe(true)
+  // 서버는 글 없는 카드를 거절한다. 버튼은 눌리고, 누르면 이유를 알린다. 글을 치면 문구가 사라진다.
+  sendMessage.mockClear()
+  expect(sendButton().disabled).toBe(false)
+  act(() => container.querySelector('form')!.requestSubmit())
+  expect(sendMessage).not.toHaveBeenCalled()
+  expect(container.querySelector('[role="alert"]')!.textContent).toBe(
+    '문서 카드만으로는 보낼 수 없습니다. 한 줄 글을 같이 써 주세요.',
+  )
   act(() => type(container, '검토 부탁드립니다'))
+  expect(container.querySelector('[role="alert"]')).toBeNull()
   act(() => container.querySelector('form')!.requestSubmit())
   expect(sendMessage).toHaveBeenLastCalledWith('a', {
     body: '검토 부탁드립니다',
@@ -398,8 +407,13 @@ test('문서 붙이기 버튼으로 고른 문서가 카드로 달려 doc_ref �
   }
   const card = () => container.querySelector('[aria-label="문서 카드 떼기"]')
 
-  // 붙여 넣은 주소로 단 카드를 고르기로 바꾸면 그 주소는 글로 돌아온다(붙여넣기와 같은 규칙).
+  // 붙여 넣은 카드와 같은 문서를 고르면 그대로다(주소 글과 카드가 같은 문서로 겹치지 않는다).
   paste(`${location.origin}/docs/d-1`)
+  pick('문서 d-1')
+  expect(card()).not.toBeNull()
+  expect(box().value).toBe('')
+
+  // 붙여 넣은 주소로 단 카드를 고르기로 바꾸면 그 주소는 글로 돌아온다(붙여넣기와 같은 규칙).
   pick('문서 d-2')
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   expect(card()).not.toBeNull()
@@ -422,10 +436,18 @@ test('문서 붙이기 버튼으로 고른 문서가 카드로 달려 doc_ref �
   expect(card()).toBeNull()
   expect(box().value).toBe('')
 
+  // 고른 카드도 조회 중에는 글이 있어도 못 보낸다.
+  act(() => type(container, '확인'))
+  pick('문서 d-wait')
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="보내기"]')!.disabled).toBe(true)
+  sendMessage.mockClear()
+  act(() => container.querySelector('form')!.requestSubmit())
+  expect(sendMessage).not.toHaveBeenCalled()
+
   // 열 수 없는 문서면 「링크 복사」 와 같은 주소를 만들어 글로 넣는다.
   pick('문서 d-gone')
   expect(card()).toBeNull()
-  expect(box().value).toBe(`${location.origin}/docs/d-gone`)
+  expect(box().value).toBe(`확인 ${location.origin}/docs/d-gone`)
   unmount()
 })
 
@@ -451,9 +473,27 @@ test('사이드바 문서 줄을 입력창에 끌어 놓으면 카드가 달리�
     return event
   }
   const doc = [DOC_DRAG_TYPE, 'text/uri-list', 'text/plain']
+  const hint = '여기에 놓으면 이 대화에 문서가 붙습니다.'
+
+  // 문서를 끄는 동안만 입력창을 「오른쪽에 열기」 칸(z-30) 위로 올린다.
+  expect(form.className).not.toContain('z-40')
+  drag('dragstart', doc)
+  expect(form.className).toContain('z-40')
+  // 입력창 밖으로 나가면 안내를 거둔다.
+  drag('dragover', doc)
+  expect(form.textContent).toContain(hint)
+  const leave = new Event('dragleave', { bubbles: true })
+  Object.defineProperty(leave, 'relatedTarget', { value: null })
+  act(() => void form.dispatchEvent(leave))
+  expect(form.textContent).not.toContain(hint)
+  // Esc 로 그만두면 끌던 줄에서 dragend 가 온다. 안내도 층도 거둔다.
+  drag('dragover', doc)
+  drag('dragend', doc)
+  expect(form.textContent).not.toContain(hint)
+  expect(form.className).not.toContain('z-40')
 
   expect(drag('dragover', doc).defaultPrevented).toBe(true)
-  expect(form.textContent).toContain('여기에 놓으면 이 대화에 문서가 붙습니다.')
+  expect(form.textContent).toContain(hint)
   // 잘못된 id 는 무시한다. 주소 글자도 입력칸에 떨어지지 않는다.
   expect(drag('drop', doc, '../x').defaultPrevented).toBe(true)
   expect(form.textContent).not.toContain('문서가 붙습니다')
@@ -462,6 +502,13 @@ test('사이드바 문서 줄을 입력창에 끌어 놓으면 카드가 달리�
   drag('drop', doc, 'd-2')
   expect(container.querySelector('[aria-label="문서 카드 떼기"]')).not.toBeNull()
   expect(box().value).toBe('')
+
+  // 시작하자마자 취소된 끌기(트리가 옮기는 중)는 dragend 가 안 온다. 그 뒤의 파일 놓기를 막지 않는다.
+  const cancel = (e: Event) => e.preventDefault()
+  window.addEventListener('dragstart', cancel, { capture: true })
+  drag('dragstart', doc)
+  window.removeEventListener('dragstart', cancel, { capture: true })
+  expect(form.className).not.toContain('z-40')
 
   // 파일은 입력창에 놓아도 창 전체의 파일 놓기가 받는다.
   expect(drag('dragover', ['Files']).defaultPrevented).toBe(true)
@@ -493,7 +540,7 @@ test('문서 카드와 채팅 글 속 문서 칩: 넓은 화면은 오른쪽에,
             createElement(Route, { path: '/chat/:channelId', element }),
             createElement(Route, {
               path: '/docs/:docId',
-              element: '문서 화면',
+              element: createElement(() => `문서 화면${useLocation().search}`),
             }),
           ),
         ),
@@ -548,6 +595,20 @@ test('문서 카드와 채팅 글 속 문서 칩: 넓은 화면은 오른쪽에,
   expect(click()).toBeNull()
   expect(prevented).toBe(true)
   expect(container.textContent).not.toBe('문서 화면')
+  // 카드를 입력칸으로 끌어도 주소 글자가 떨어지지 않는다.
+  expect(container.querySelector('a')!.getAttribute('draggable')).toBe('false')
+
+  // 좁은 화면에서 글 속 칩으로 옮길 때는 댓글로 가는 주소를 그대로 둔다.
+  wide = false
+  show(
+    createElement(MentionText, {
+      body: `${location.origin}/docs/d-1?comment=c-1`,
+      names: new Set<string>(),
+      docsAside: true,
+    }),
+  )
+  click()
+  expect(container.textContent).toBe('문서 화면?comment=c-1')
 
   // 댓글 등 채팅 밖의 칩은 그대로 그 문서로 옮긴다.
   wide = true

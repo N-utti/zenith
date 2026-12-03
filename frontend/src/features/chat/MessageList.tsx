@@ -170,6 +170,8 @@ export function DocCard({
     <Link
       to={`/docs/${docId}`}
       onClick={(e) => open(e, docId, { stay: preview })}
+      // 링크를 끌면 브라우저가 주소 글자를 입력칸에 떨어뜨린다(DocLinkView 와 같다).
+      draggable={false}
       className={cn(
         'border-line bg-sunken hover:border-line-strong mt-1.5 flex max-w-xs items-center gap-2.5 rounded-lg border px-3 py-2 transition-colors',
         className,

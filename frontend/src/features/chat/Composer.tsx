@@ -23,6 +23,8 @@ import type { ChatAttachment, Person } from './types'
 
 /** 끊겨서 못 보냈다는 문구. 다시 연결되면 이 문구만 지운다. */
 const DISCONNECTED = '연결이 끊겨 보내지 못했습니다. 연결되면 다시 시도하세요.'
+/** 카드만 달고 보내려 할 때. 서버는 글이나 첨부가 있어야 받는다. 글을 치면 지운다. */
+const DOC_ONLY = '문서 카드만으로는 보낼 수 없습니다. 한 줄 글을 같이 써 주세요.'
 
 export function Composer({
   channelId,
@@ -64,6 +66,8 @@ export function Composer({
   const [pickingDoc, setPickingDoc] = useState(false)
   /** 사이드바 문서 줄을 입력창 위로 끌고 있는지. */
   const [docOver, setDocOver] = useState(false)
+  /** 화면 어디서든 사이드바 문서 줄을 끌고 있는지. 그동안 입력창을 「오른쪽에 열기」 칸 위로 올린다. */
+  const [docDrag, setDocDrag] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   // 카드를 조회하는 동안은 보내지 않는다. 서버가 카드를 거절하면 메시지째 버려지는데 입력창은 이미 비운 뒤다.
   const docQuery = useDoc(doc?.id ?? '', doc !== null)
@@ -133,8 +137,18 @@ export function Composer({
     const handle = (e: DragEvent) => onFileDrag(e)
     // 창 밖으로 나가면(`relatedTarget` 이 없다) 안내를 거둔다. 요소 사이를 옮길 때도 dragleave 는 온다.
     const leave = (e: DragEvent) => e.relatedTarget === null && setDragging(false)
-    const start = () => (fromPage.current = true)
-    const end = () => (fromPage.current = false)
+    const start = (e: DragEvent) => {
+      // 끌기를 시작하자마자 취소했으면(트리가 옮기는 중) dragend 가 안 온다. 세우면 파일 놓기가 계속 막힌다.
+      if (e.defaultPrevented) return
+      fromPage.current = true
+      if (e.dataTransfer?.types.includes(DOC_DRAG_TYPE)) setDocDrag(true)
+    }
+    // Esc 로 그만둬도 끌던 줄에서 dragend 가 올라온다.
+    const end = () => {
+      fromPage.current = false
+      setDocDrag(false)
+      setDocOver(false)
+    }
     window.addEventListener('dragstart', start)
     window.addEventListener('dragend', end)
     window.addEventListener('dragover', handle)
@@ -162,8 +176,12 @@ export function Composer({
 
   const dispatch = () => {
     const text = body.trim()
-    // 첨부만 보내는 메시지도 있다. 둘 다 없을 때만 막는다.
-    if ((!text && files.length === 0) || busy) return
+    // 첨부만 보내는 메시지도 있다. 둘 다 없을 때만 막는다. 카드만으로는 서버가 거절해서 이유를 알린다.
+    if (!text && files.length === 0) {
+      if (doc) setError(DOC_ONLY)
+      return
+    }
+    if (busy) return
 
     // 상한은 서버도 강제하지만, 넘겨 보내면 입력창을 비운 뒤에 거절당해 쓴 글이 사라진다.
     if (text.length > MAX_BODY_CHARS) {
@@ -204,6 +222,8 @@ export function Composer({
 
   // 고르거나 끌어 놓은 문서를 카드로 단다. 카드는 하나라 앞 카드는 떼고 바꾼다(붙여 넣은 주소면 글로 돌아온다).
   const attachDoc = (id: string) => {
+    // 이미 단 문서면 그대로 둔다. 붙여 넣은 카드면 주소가 글로 돌아와 같은 문서가 두 번 실린다.
+    if (doc?.id === id) return
     setError(null)
     unpin()
     setDoc({ id, url: null })
@@ -218,6 +238,7 @@ export function Composer({
   }
 
   const change = (next: string) => {
+    if (error === DOC_ONLY) setError(null)
     setBody(next)
     setDraft(channelId, next)
     onTyping()
@@ -241,8 +262,9 @@ export function Composer({
       <form
         onSubmit={submit}
         // 사이드바 문서 줄을 끌어 놓으면 카드로 단다. 파일 끌기(창 전체가 받는다)·첨부 순서 끌기와는 싣는 종류가
-        // 달라 갈린다. 화면 오른쪽의 「오른쪽에 열기」 칸(AppLayout)이 입력창 오른쪽 일부를 덮는데, 거기 놓은
-        // 것은 그 칸이 받아 오른쪽에 연다.
+        // 달라 갈린다. 끄는 동안 화면 오른쪽에 뜨는 「오른쪽에 열기」 칸(AppLayout, z-30)은 넓은 화면에서 입력창
+        // 절반 넘게 덮으므로, 그동안만 입력창을 그 위(z-40)로 올린다. 입력창에 놓으면 카드, 그 밖의 칸에 놓으면
+        // 오른쪽에 연다. 늘 올려 두지 않는 것은 상단바 메뉴(z-40)처럼 위에서 내려오는 층을 가리지 않으려고다.
         onDragOver={(e) => {
           if (!e.dataTransfer.types.includes(DOC_DRAG_TYPE)) return
           e.preventDefault()
@@ -267,7 +289,7 @@ export function Composer({
           const pasted = data.getData('text/plain').trim()
           const docId = /\s/.test(pasted)
             ? null
-            : docIdOf(internalPath(pasted, [location.origin, serverOrigin()]) ?? '')
+            : safeDocId(docIdOf(internalPath(pasted, [location.origin, serverOrigin()]) ?? ''))
           if (docId) {
             e.preventDefault()
             setError(null)
@@ -279,7 +301,7 @@ export function Composer({
           e.preventDefault()
           void pick(data.files)
         }}
-        className="border-line bg-surface border-t px-4 py-3"
+        className={cn('border-line bg-surface border-t px-4 py-3', docDrag && 'relative z-40')}
       >
         <div className="mx-auto max-w-3xl">
           {dragging && (
@@ -467,7 +489,8 @@ export function Composer({
             </div>
             <Button
               type="submit"
-              disabled={(!body.trim() && files.length === 0) || busy}
+              // 카드만 있을 때는 누를 수 있게 둔다. 눌러 보면 왜 못 보내는지 읽는다(`DOC_ONLY`).
+              disabled={(!body.trim() && files.length === 0 && !doc) || busy}
               aria-label="보내기"
               className="h-11"
             >
